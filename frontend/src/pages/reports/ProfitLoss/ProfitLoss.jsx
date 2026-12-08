@@ -31,7 +31,7 @@ const ProfitLoss = () => {
       setReport(data);
       
       if (!data) {
-        toast.info('No sales data found for this period');
+        toast('No sales data found for this period', { icon: 'ℹ️' });
       }
     } catch (error) {
       toast.error('Failed to load profit/loss report');

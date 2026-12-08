@@ -1,4 +1,6 @@
-import api from './api';
+import api from './api.js';
+import { clearInvoicesCache } from './invoiceService.js';
+import { clearProductCaches } from './productService.js';
 
 /* --------------------------------------------------
    🔐 SIMPLE IN-MEMORY CACHE (ANTI-429 PROTECTION)
@@ -20,12 +22,26 @@ const isCacheValid = (entry) => {
    SALES
 -------------------------------------------------- */
 
+export const checkoutSale = async (checkoutPayload) => {
+  const response = await api.post('/sales/checkout', checkoutPayload);
+
+  cache.dashboard.data = null;
+  cache.mySales.data = null;
+  cache.topProducts = {};
+  clearInvoicesCache();
+  clearProductCaches();
+
+  return response.data;
+};
+
 export const recordSale = async (saleData) => {
   const response = await api.post('/sales', saleData);
 
   // 🔄 Invalidate caches affected by sales
   cache.dashboard.data = null;
   cache.mySales.data = null;
+  cache.topProducts = {};
+  clearProductCaches();
 
   return response.data;
 };

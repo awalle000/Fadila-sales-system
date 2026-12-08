@@ -1,23 +1,16 @@
-import api from './api';
-
-// ==================== AUTH FUNCTIONS ====================
+import api from './api.js';
 
 export const login = async (email, password) => {
-  try {
-    const response = await api.post('/auth/login', { email, password });
-    
-    // ✅ Backend returns: { id, name, email, role, token, loginLogId }
-    const { token, loginLogId, ...user } = response.data;
-    
-    // Store in sessionStorage for independent tabs
-    sessionStorage.setItem('token', token);
-    sessionStorage.setItem('user', JSON.stringify(user));
-    sessionStorage.setItem('loginLogId', loginLogId); // Store for logout
-    
-    return user;
-  } catch (error) {
-    throw error;
+  const response = await api.post('/auth/login', { email, password });
+  const { token, loginLogId, user } = response.data;
+
+  sessionStorage.setItem('token', token);
+  sessionStorage.setItem('user', JSON.stringify(user));
+  if (loginLogId) {
+    sessionStorage.setItem('loginLogId', loginLogId);
   }
+
+  return user;
 };
 
 export const logout = async () => {
@@ -27,7 +20,6 @@ export const logout = async () => {
   } catch (error) {
     console.error('Logout API error:', error);
   } finally {
-    // Always clear session data
     sessionStorage.removeItem('token');
     sessionStorage.removeItem('user');
     sessionStorage.removeItem('loginLogId');
@@ -47,68 +39,38 @@ export const getCurrentUser = async () => {
 };
 
 export const register = async (userData) => {
-  try {
-    const response = await api.post('/auth/register', userData);
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.post('/auth/register', userData);
+  return response.data;
 };
 
-// ==================== USER MANAGEMENT FUNCTIONS ====================
-
 export const getAllUsers = async () => {
-  try {
-    const response = await api.get('/auth/users');
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.get('/auth/users');
+  return response.data;
 };
 
 export const createUser = async (userData) => {
-  try {
-    const response = await api.post('/auth/register', userData);
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.post('/auth/register', userData);
+  return response.data;
 };
 
 export const updateUser = async (userId, userData) => {
-  try {
-    const response = await api.put(`/auth/users/${userId}`, userData);
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.put(`/auth/users/${userId}`, userData);
+  return response.data;
 };
 
 export const deleteUser = async (userId) => {
-  try {
-    const response = await api.delete(`/auth/users/${userId}`);
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.delete(`/auth/users/${userId}`);
+  return response.data;
 };
 
 export const toggleUserStatus = async (userId) => {
-  try {
-    const response = await api.patch(`/auth/users/${userId}/toggle-status`);
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.patch(`/auth/users/${userId}/toggle-status`);
+  return response.data;
 };
 
 export const resetUserPassword = async (userId, newPassword) => {
-  try {
-    const response = await api.patch(`/auth/users/${userId}/reset-password`, {
-      newPassword
-    });
-    return response.data;
-  } catch (error) {
-    throw error;
-  }
+  const response = await api.patch(`/auth/users/${userId}/reset-password`, {
+    newPassword
+  });
+  return response.data;
 };

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getDashboardOverview, getTopProducts } from '../../../services/salesService';
 import { getLowStockProducts } from '../../../services/productService';
@@ -15,18 +15,10 @@ const CEODashboard = () => {
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
-  // 🔐 Prevent duplicate API calls (React StrictMode fix)
   const hasFetched = useRef(false);
 
-  useEffect(() => {
-    if (hasFetched.current) return;
-    hasFetched.current = true;
-
-    fetchDashboardData();
-  }, []);
-
-  const fetchDashboardData = async () => {
-    setLoading(true); // ✅ correct
+  const fetchDashboardData = useCallback(async () => {
+    setLoading(true);
 
     try {
       const [overview, products, lowStock] = await Promise.all([
@@ -46,7 +38,14 @@ const CEODashboard = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (hasFetched.current) return;
+    hasFetched.current = true;
+
+    fetchDashboardData();
+  }, [fetchDashboardData]);
 
   if (loading) {
     return <Loader fullScreen />;

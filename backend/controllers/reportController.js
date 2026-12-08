@@ -2,50 +2,37 @@ import asyncHandler from 'express-async-handler';
 import Sale from '../models/Sale.js';
 import Product from '../models/Product.js';
 import { generateDailyReport, generateMonthlyReport, generateProfitLossStatement } from '../utils/generateReport.js';
-import { formatCedis } from '../utils/calculateProfit.js';
+import { formatCedis, roundCurrency } from '../utils/calculateProfit.js';
+import { isCeoUser, sanitizeReportForRole } from '../utils/roleSerializer.js';
+
+const parseDateParts = (dateStr) => {
+  const parts = String(dateStr).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  return parts;
+};
 
 // @desc    Get daily report
 // @route   GET /api/reports/daily/:date
 // @access  Private
 export const getDailyReport = asyncHandler(async (req, res) => {
-  const { date } = req.params;
-  
-  // ✅ Debug: Check all sales in database
-  const allSales = await Sale.find({}).limit(5).sort({ saleDate: -1 });
-  console.log('🔍 Last 5 sales in database:', allSales.map(s => ({
-    id: s._id,
-    date: s.saleDate,
-    product: s.productName,
-    amount: s.totalAmount
-  })));
-  
-  // ✅ Fix: Parse date correctly to avoid timezone issues
-  const [year, month, day] = date.split('-').map(Number);
+  const parts = parseDateParts(req.params.date);
+  if (!parts) {
+    res.status(400);
+    throw new Error('Invalid date format. Expected YYYY-MM-DD');
+  }
+
+  const [year, month, day] = parts;
   const startDate = new Date(year, month - 1, day, 0, 0, 0, 0);
   const endDate = new Date(year, month - 1, day, 23, 59, 59, 999);
-
-  console.log('📅 Generating daily report for:', date);
-  console.log('🕐 Start:', startDate);
-  console.log('🕐 End:', endDate);
 
   const sales = await Sale.find({
     saleDate: { $gte: startDate, $lte: endDate }
   });
 
-  console.log(`✅ Found ${sales.length} sales for ${date}`);
-  if (sales.length > 0) {
-    console.log('📦 Sales found:', sales.map(s => ({
-      product: s.productName,
-      qty: s.quantitySold,
-      amount: s.totalAmount,
-      date: s.saleDate
-    })));
-  }
-
-  const report = generateDailyReport(sales);
+  const report = sanitizeReportForRole(generateDailyReport(sales), req.user);
 
   res.json({
-    date,
+    date: req.params.date,
     ...report
   });
 });
@@ -54,26 +41,26 @@ export const getDailyReport = asyncHandler(async (req, res) => {
 // @route   GET /api/reports/monthly/:year/:month
 // @access  Private
 export const getMonthlyReport = asyncHandler(async (req, res) => {
-  const { year, month } = req.params;
-  
-  const startDate = new Date(parseInt(year), parseInt(month) - 1, 1, 0, 0, 0, 0);
-  const endDate = new Date(parseInt(year), parseInt(month), 0, 23, 59, 59, 999);
+  const year = parseInt(req.params.year, 10);
+  const month = parseInt(req.params.month, 10);
 
-  console.log('📅 Generating monthly report for:', `${year}-${month}`);
-  console.log('🕐 Start:', startDate);
-  console.log('🕐 End:', endDate);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    res.status(400);
+    throw new Error('Invalid year or month');
+  }
+
+  const startDate = new Date(year, month - 1, 1, 0, 0, 0, 0);
+  const endDate = new Date(year, month, 0, 23, 59, 59, 999);
 
   const sales = await Sale.find({
     saleDate: { $gte: startDate, $lte: endDate }
   });
 
-  console.log(`✅ Found ${sales.length} sales for ${year}-${month}`);
-
-  const report = generateMonthlyReport(sales);
+  const report = sanitizeReportForRole(generateMonthlyReport(sales), req.user);
 
   res.json({
-    year,
-    month,
+    year: req.params.year,
+    month: req.params.month,
     ...report
   });
 });
@@ -89,20 +76,22 @@ export const getProfitLossReport = asyncHandler(async (req, res) => {
     throw new Error('Please provide start date and end date');
   }
 
-  // ✅ Fix: Parse dates correctly
-  const [startYear, startMonth, startDay] = startDate.split('-').map(Number);
-  const [endYear, endMonth, endDay] = endDate.split('-').map(Number);
-  
+  const startParts = parseDateParts(startDate);
+  const endParts = parseDateParts(endDate);
+  if (!startParts || !endParts) {
+    res.status(400);
+    throw new Error('Invalid date format. Expected YYYY-MM-DD');
+  }
+
+  const [startYear, startMonth, startDay] = startParts;
+  const [endYear, endMonth, endDay] = endParts;
+
   const start = new Date(startYear, startMonth - 1, startDay, 0, 0, 0, 0);
   const end = new Date(endYear, endMonth - 1, endDay, 23, 59, 59, 999);
-
-  console.log('📅 Generating P&L report from:', startDate, 'to:', endDate);
 
   const sales = await Sale.find({
     saleDate: { $gte: start, $lte: end }
   });
-
-  console.log(`✅ Found ${sales.length} sales for P&L`);
 
   const statement = generateProfitLossStatement(sales, parseFloat(expenses) || 0);
 
@@ -112,7 +101,7 @@ export const getProfitLossReport = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Get sales statistics
+// @desc    Get sales statistics (discount-aware using finalAmount)
 // @route   GET /api/reports/stats
 // @access  Private
 export const getSalesStatistics = asyncHandler(async (req, res) => {
@@ -123,10 +112,16 @@ export const getSalesStatistics = asyncHandler(async (req, res) => {
     throw new Error('Please provide start date and end date');
   }
 
-  // ✅ Fix: Parse dates correctly
-  const [startYear, startMonth, startDay] = startDate.split('-').map(Number);
-  const [endYear, endMonth, endDay] = endDate.split('-').map(Number);
-  
+  const startParts = parseDateParts(startDate);
+  const endParts = parseDateParts(endDate);
+  if (!startParts || !endParts) {
+    res.status(400);
+    throw new Error('Invalid date format. Expected YYYY-MM-DD');
+  }
+
+  const [startYear, startMonth, startDay] = startParts;
+  const [endYear, endMonth, endDay] = endParts;
+
   const start = new Date(startYear, startMonth - 1, startDay, 0, 0, 0, 0);
   const end = new Date(endYear, endMonth - 1, endDay, 23, 59, 59, 999);
 
@@ -141,7 +136,8 @@ export const getSalesStatistics = asyncHandler(async (req, res) => {
         _id: null,
         totalTransactions: { $sum: 1 },
         totalItemsSold: { $sum: '$quantitySold' },
-        totalRevenue: { $sum: '$totalAmount' },
+        totalRevenue: { $sum: { $ifNull: ['$finalAmount', '$totalAmount'] } },
+        totalDiscount: { $sum: { $ifNull: ['$discount', 0] } },
         totalProfit: { $sum: '$profit' },
         totalCost: { $sum: { $multiply: ['$costPrice', '$quantitySold'] } }
       }
@@ -152,22 +148,32 @@ export const getSalesStatistics = asyncHandler(async (req, res) => {
     totalTransactions: 0,
     totalItemsSold: 0,
     totalRevenue: 0,
+    totalDiscount: 0,
     totalProfit: 0,
     totalCost: 0
   };
 
-  res.json({
+  const totalRevenue = roundCurrency(result.totalRevenue);
+  const totalProfit = roundCurrency(result.totalProfit);
+  const totalCost = roundCurrency(result.totalCost);
+
+  const response = {
     period: { startDate, endDate },
     totalTransactions: result.totalTransactions,
     totalItemsSold: result.totalItemsSold,
-    totalRevenue: formatCedis(result.totalRevenue),
-    totalProfit: formatCedis(result.totalProfit),
-    totalCost: formatCedis(result.totalCost),
-    profitMargin: result.totalRevenue > 0 
-      ? `${((result.totalProfit / result.totalRevenue) * 100).toFixed(2)}%` 
-      : '0%',
-    isProfitable: result.totalProfit > 0
-  });
+    totalDiscount: formatCedis(result.totalDiscount),
+    totalRevenue: formatCedis(totalRevenue)
+  };
+
+  if (isCeoUser(req.user)) {
+    response.totalProfit = formatCedis(totalProfit);
+    response.totalCost = formatCedis(totalCost);
+    response.profitMargin =
+      totalRevenue > 0 ? `${((totalProfit / totalRevenue) * 100).toFixed(2)}%` : '0%';
+    response.isProfitable = totalProfit > 0;
+  }
+
+  res.json(response);
 });
 
 // @desc    Get inventory alerts
@@ -179,7 +185,7 @@ export const getInventoryAlerts = asyncHandler(async (req, res) => {
     isActive: true
   }).sort({ quantityInStock: 1 });
 
-  const alerts = lowStockProducts.map(product => ({
+  const alerts = lowStockProducts.map((product) => ({
     id: product._id,
     name: product.name,
     category: product.category,
@@ -187,19 +193,20 @@ export const getInventoryAlerts = asyncHandler(async (req, res) => {
     threshold: product.lowStockThreshold,
     unit: product.unit,
     alertLevel: product.quantityInStock === 0 ? 'CRITICAL' : 'LOW',
-    message: product.quantityInStock === 0 
-      ? `${product.name} is OUT OF STOCK!` 
-      : `${product.name} is running low (${product.quantityInStock} ${product.unit} remaining)`
+    message:
+      product.quantityInStock === 0
+        ? `${product.name} is OUT OF STOCK!`
+        : `${product.name} is running low (${product.quantityInStock} ${product.unit} remaining)`
   }));
 
   res.json({
     totalAlerts: alerts.length,
-    criticalAlerts: alerts.filter(a => a.alertLevel === 'CRITICAL').length,
+    criticalAlerts: alerts.filter((a) => a.alertLevel === 'CRITICAL').length,
     alerts
   });
 });
 
-// @desc    Get dashboard overview
+// @desc    Get dashboard overview (discount-aware; strips profit for non-CEO)
 // @route   GET /api/reports/dashboard
 // @access  Private
 export const getDashboardOverview = asyncHandler(async (req, res) => {
@@ -218,7 +225,7 @@ export const getDashboardOverview = asyncHandler(async (req, res) => {
         $group: {
           _id: null,
           transactions: { $sum: 1 },
-          revenue: { $sum: '$totalAmount' },
+          revenue: { $sum: { $ifNull: ['$finalAmount', '$totalAmount'] } },
           profit: { $sum: '$profit' },
           itemsSold: { $sum: '$quantitySold' }
         }
@@ -230,7 +237,7 @@ export const getDashboardOverview = asyncHandler(async (req, res) => {
         $group: {
           _id: null,
           transactions: { $sum: 1 },
-          revenue: { $sum: '$totalAmount' },
+          revenue: { $sum: { $ifNull: ['$finalAmount', '$totalAmount'] } },
           profit: { $sum: '$profit' },
           itemsSold: { $sum: '$quantitySold' }
         }
@@ -244,23 +251,24 @@ export const getDashboardOverview = asyncHandler(async (req, res) => {
 
   const todayData = todayStats[0] || { transactions: 0, revenue: 0, profit: 0, itemsSold: 0 };
   const monthData = monthStats[0] || { transactions: 0, revenue: 0, profit: 0, itemsSold: 0 };
+  const ceo = isCeoUser(req.user);
 
   res.json({
     today: {
       transactions: todayData.transactions,
       revenue: formatCedis(todayData.revenue),
-      profit: formatCedis(todayData.profit),
+      ...(ceo ? { profit: formatCedis(todayData.profit) } : {}),
       itemsSold: todayData.itemsSold
     },
     thisMonth: {
       transactions: monthData.transactions,
       revenue: formatCedis(monthData.revenue),
-      profit: formatCedis(monthData.profit),
+      ...(ceo ? { profit: formatCedis(monthData.profit) } : {}),
       itemsSold: monthData.itemsSold
     },
     alerts: {
       lowStockCount: lowStock.length,
-      criticalCount: lowStock.filter(p => p.quantityInStock === 0).length
+      criticalCount: lowStock.filter((p) => p.quantityInStock === 0).length
     }
   });
 });

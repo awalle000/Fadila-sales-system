@@ -1,9 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../../context/AuthContext';
+import { useAuth } from '../../../hooks/useAuth';
 import Button from '../../../components/common/Button/Button';
 import Input from '../../../components/common/Input/Input';
 import './Login.css';
+
+const getDashboardPath = (role) =>
+  role === 'ceo' ? '/ceo-dashboard' : '/manager-dashboard';
 
 const Login = () => {
   const [email, setEmail] = useState('');
@@ -12,36 +15,20 @@ const Login = () => {
   const { login, user, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
-  // Redirect if already logged in
   useEffect(() => {
     if (isAuthenticated && user) {
-      // Small delay to ensure state is fully updated
-      const timer = setTimeout(() => {
-        navigate('/dashboard', { replace: true });
-      }, 100);
-      
-      return () => clearTimeout(timer);
+      navigate(getDashboardPath(user.role), { replace: true });
     }
   }, [isAuthenticated, user, navigate]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    
-    if (!email || !password) {
-      return;
-    }
+    if (!email || !password) return;
 
     setLoading(true);
-
     try {
-      await login(email, password);
-      
-      // Wait for state to update before navigating
-      setTimeout(() => {
-        navigate('/dashboard', { replace: true });
-        // Force a page refresh to ensure all components load
-        window.location.reload();
-      }, 200);
+      const loggedInUser = await login(email, password);
+      navigate(getDashboardPath(loggedInUser?.role), { replace: true });
     } catch (error) {
       console.error('Login failed:', error);
       setLoading(false);
@@ -100,11 +87,10 @@ const Login = () => {
 
         <div className="login-footer">
           <div className="demo-credentials">
-            <h4>Version 1.0.0</h4>
-            {/* <p><strong>CEO:</strong> ceo@soapshop.com / Admin@123</p> */}
-            <p className="login-hint">Create Manager accounts after logging in</p>
+            <h4>Version 2.0.0</h4>
+            <p className="login-hint">Contact your CEO for account access</p>
           </div>
-          <p className="login-version">Develop by Taudjudeen || 0539228560</p>
+          <p className="login-version">Developed by Taudjudeen || 0539228560</p>
         </div>
       </div>
     </div>

@@ -1,10 +1,18 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../../context/AuthContext';
+import { v4 as uuidv4 } from 'uuid';
+import { useAuth } from '../../../hooks/useAuth';
 import { getAllProducts } from '../../../services/productService';
-import { recordSale } from '../../../services/salesService';
-import { createInvoice as createInvoiceAPI } from '../../../services/invoiceService'; // NEW
-import { calculateProfit, calculateTotalRevenue, formatCedis } from '../../../utils/calculateProfit';
+import { checkoutSale } from '../../../services/salesService';
+import {
+  calculateFinalAmount,
+  calculateProfit,
+  calculateTotalRevenue,
+  formatCedis,
+  fromCents,
+  roundCurrency,
+  toCents
+} from '../../../utils/calculateProfit';
 import Button from '../../../components/common/Button/Button';
 import Loader from '../../../components/common/Loader/Loader';
 import toast from 'react-hot-toast';
@@ -13,63 +21,71 @@ import './NewSale.css';
 const NewSale = () => {
   const { user } = useAuth();
   const [products, setProducts] = useState([]);
-  const [filteredProducts, setFilteredProducts] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState('');
   const [quantity, setQuantity] = useState('');
-  const [discount, setDiscount] = useState(''); // ✅ NEW: Discount state
+  const [discount, setDiscount] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [paymentType, setPaymentType] = useState('cash'); // NEW: cash | credit
-  const [customerName, setCustomerName] = useState('Walk-in'); // NEW
+  const [paymentType, setPaymentType] = useState('cash');
+  const [customerName, setCustomerName] = useState('Walk-in');
   const [cart, setCart] = useState([]);
+  const [checkoutKey, setCheckoutKey] = useState(() => uuidv4());
   const [showReceipt, setShowReceipt] = useState(false);
   const [receiptData, setReceiptData] = useState(null);
   const receiptRef = useRef();
-  
+
   const navigate = useNavigate();
   const isCEO = user?.role === 'ceo';
 
-  useEffect(() => {
-    fetchProducts();
-  }, []);
-
-  useEffect(() => {
-    filterProducts();
-  }, [products, searchTerm]);
-
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     setLoading(true);
     try {
       const data = await getAllProducts();
-      const availableProducts = data.filter(p => p.quantityInStock > 0);
+      const availableProducts = data.filter((p) => p.quantityInStock > 0);
       setProducts(availableProducts);
-      setFilteredProducts(availableProducts);
-    } catch (error) {
+    } catch (err) {
+      console.error('Failed to load products:', err);
       toast.error('Failed to load products');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const filterProducts = () => {
-    if (!searchTerm) {
-      setFilteredProducts(products);
-      return;
-    }
+  useEffect(() => {
+    let active = true;
+    getAllProducts()
+      .then((data) => {
+        if (active) setProducts(data.filter((p) => p.quantityInStock > 0));
+      })
+      .catch((err) => {
+        if (active) {
+          console.error('Failed to load products:', err);
+          toast.error('Failed to load products');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-    const filtered = products.filter(product =>
-      product.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      product.category.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredProducts = useMemo(() => {
+    if (!searchTerm) return products;
+    const q = searchTerm.toLowerCase();
+    return products.filter(
+      (product) =>
+        product.name.toLowerCase().includes(q) ||
+        product.category.toLowerCase().includes(q)
     );
-    setFilteredProducts(filtered);
-  };
+  }, [products, searchTerm]);
 
   const getSelectedProductDetails = () => {
-    return products.find(p => p._id === selectedProduct);
+    return products.find((p) => p._id === selectedProduct);
   };
 
-  // ✅ Add item to cart with discount
   const addToCart = () => {
     if (!selectedProduct || !quantity) {
       toast.error('Please select a product and quantity');
@@ -77,8 +93,18 @@ const NewSale = () => {
     }
 
     const product = getSelectedProductDetails();
-    const qty = parseInt(quantity);
-    const discountAmount = parseFloat(discount) || 0;
+    if (!product) {
+      toast.error('Selected product not found');
+      return;
+    }
+
+    const qty = parseInt(quantity, 10);
+    const discountAmount = roundCurrency(discount || 0);
+
+    if (!Number.isInteger(qty) || qty <= 0) {
+      toast.error('Please enter a valid positive quantity');
+      return;
+    }
 
     if (qty > product.quantityInStock) {
       toast.error(`Insufficient stock! Only ${product.quantityInStock} ${product.unit} available`);
@@ -87,78 +113,81 @@ const NewSale = () => {
 
     const totalAmount = calculateTotalRevenue(product.sellingPrice, qty);
 
-    // ✅ Validate discount
     if (discountAmount < 0) {
       toast.error('Discount cannot be negative');
       return;
     }
 
-    if (discountAmount > totalAmount) {
+    if (toCents(discountAmount) > toCents(totalAmount)) {
       toast.error('Discount cannot exceed total amount');
       return;
     }
 
-    const finalAmount = totalAmount - discountAmount;
-    const totalCost = product.costPrice * qty;
-    const profit = finalAmount - totalCost;
+    const finalAmount = calculateFinalAmount(totalAmount, discountAmount);
+    const profit =
+      isCEO && product.costPrice !== undefined
+        ? calculateProfit(product.costPrice, product.sellingPrice, qty, discountAmount)
+        : null;
 
-    // Check if product already in cart
-    const existingIndex = cart.findIndex(item => item.productId === selectedProduct);
-    
+    const existingIndex = cart.findIndex((item) => item.productId === selectedProduct);
     if (existingIndex >= 0) {
       toast.error('Product already in cart. Remove it first to add with different quantity/discount.');
       return;
     }
 
-    // Add new item
     const cartItem = {
       productId: product._id,
       productName: product.name,
       quantity: qty,
-      unitPrice: product.sellingPrice,
-      costPrice: product.costPrice,
+      unitPrice: roundCurrency(product.sellingPrice),
       unit: product.unit,
       totalAmount,
       discount: discountAmount,
       finalAmount,
       profit
     };
-    
-    setCart([...cart, cartItem]);
+
+    setCart((prev) => [...prev, cartItem]);
+    setCheckoutKey(uuidv4());
     toast.success(`${product.name} added to cart`);
 
-    // Reset form
     setSelectedProduct('');
     setQuantity('');
     setDiscount('');
     setSearchTerm('');
   };
 
-  // ✅ Remove item from cart
   const removeFromCart = (productId) => {
-    setCart(cart.filter(item => item.productId !== productId));
+    setCart((prev) => prev.filter((item) => item.productId !== productId));
+    setCheckoutKey(uuidv4());
     toast.success('Item removed from cart');
   };
 
-  // ✅ Calculate cart totals
   const getCartTotals = () => {
-    const totalAmount = cart.reduce((sum, item) => sum + item.totalAmount, 0);
-    const totalDiscount = cart.reduce((sum, item) => sum + item.discount, 0);
-    const finalAmount = cart.reduce((sum, item) => sum + item.finalAmount, 0);
-    const totalProfit = cart.reduce((sum, item) => sum + item.profit, 0);
+    const totalAmountCents = cart.reduce((sum, item) => sum + toCents(item.totalAmount), 0);
+    const totalDiscountCents = cart.reduce((sum, item) => sum + toCents(item.discount), 0);
+    const finalAmountCents = cart.reduce((sum, item) => sum + toCents(item.finalAmount), 0);
+    const totalProfitCents = isCEO
+      ? cart.reduce((sum, item) => sum + toCents(item.profit || 0), 0)
+      : 0;
     const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
-    
-    return { totalAmount, totalDiscount, finalAmount, totalProfit, totalItems };
+
+    return {
+      totalAmount: fromCents(totalAmountCents),
+      totalDiscount: fromCents(totalDiscountCents),
+      finalAmount: fromCents(finalAmountCents),
+      totalProfit: fromCents(totalProfitCents),
+      totalItems
+    };
   };
 
-  // ✅ Complete sale (record all items)
   const completeSale = async () => {
+    if (saving) return;
     if (cart.length === 0) {
       toast.error('Cart is empty!');
       return;
     }
 
-    // If credit, prompt for confirmation (optional)
     if (paymentType === 'credit' && (!customerName || customerName.trim() === '')) {
       toast.error('Please provide customer name for credit sales');
       return;
@@ -167,67 +196,45 @@ const NewSale = () => {
     setSaving(true);
 
     try {
-      // Record each item as a separate sale (existing behaviour)
-      const salePromises = cart.map(item =>
-        recordSale({
+      const payload = {
+        items: cart.map((item) => ({
           productId: item.productId,
           quantitySold: item.quantity,
-          discount: item.discount,
-          notes: `Multi-item sale - ${cart.length} products`
-        })
-      );
+          discount: item.discount
+        })),
+        paymentType,
+        customerName: paymentType === 'credit' ? customerName.trim() : 'Walk-in',
+        notes: cart.length > 1 ? `Multi-item sale - ${cart.length} products` : '',
+        idempotencyKey: checkoutKey
+      };
 
-      const sales = await Promise.all(salePromises);
-
-      // Prepare receipt data
+      const result = await checkoutSale(payload);
       const totals = getCartTotals();
+
       const newReceiptData = {
         items: cart,
         totals,
-        saleDate: new Date(),
+        saleDate: result?.sales?.[0]?.saleDate || new Date(),
         soldBy: user.name,
-        receiptNumber: `RCP-${Date.now()}`
+        customerName: paymentType === 'credit' ? customerName.trim() : 'Walk-in',
+        paymentType,
+        receiptNumber: result.receiptNumber || `RCP-${Date.now()}`
       };
 
       setReceiptData(newReceiptData);
       setShowReceipt(true);
 
-      // If credit -> create invoice on backend
       if (paymentType === 'credit') {
-        try {
-          const payload = {
-            receiptNumber: `INV-${Date.now()}`,
-            items: cart.map(it => ({
-              product: it.productId,
-              productName: it.productName,
-              quantity: it.quantity,
-              unitPrice: it.unitPrice,
-              discount: it.discount,
-              finalAmount: it.finalAmount,
-              unit: it.unit
-            })),
-            totals,
-            saleDate: new Date().toISOString(),
-            soldBy: user._id,
-            sellerName: user.name,
-            customerName: customerName || 'Walk-in',
-            paymentType: 'credit',
-            payments: [],
-            notes: `Credit sale recorded by ${user.name}`
-          };
-
-          await createInvoiceAPI(payload);
-          toast.success('Credit invoice recorded on server. Manager/CEO can set due date and accept partial payments.');
-        } catch (err) {
-          console.error('Invoice API error', err);
-          toast.error('Sale recorded but failed to create invoice on server (check logs).');
-        }
+        toast.success(
+          `Credit sale & invoice (${newReceiptData.receiptNumber}) recorded! Manage due dates and payments in Invoices.`
+        );
       } else {
         toast.success('Sale completed successfully!');
       }
 
-      setCart([]); // Clear cart
-      fetchProducts(); // Refresh product stock
+      setCart([]);
+      setCheckoutKey(uuidv4());
+      fetchProducts();
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || 'Failed to complete sale');
     } finally {
@@ -235,10 +242,13 @@ const NewSale = () => {
     }
   };
 
-  // ✅ Print receipt
   const handlePrint = () => {
     const printContent = receiptRef.current;
     const windowPrint = window.open('', '', 'width=800,height=600');
+    if (!windowPrint) {
+      toast.error('Please allow popups to print receipts');
+      return;
+    }
     windowPrint.document.write(`
       <html>
         <head>
@@ -278,23 +288,28 @@ const NewSale = () => {
       </div>
 
       <div className="sale-layout">
-        {/* Left: Add Products */}
         <div className="sale-form-container">
           <h2 className="section-title">Add Products</h2>
-          
-          {/* Payment Type */}
+
           <div className="input-group">
             <label htmlFor="paymentType" className="input-label">
               Payment Type
             </label>
-            <select id="paymentType" value={paymentType} onChange={(e) => setPaymentType(e.target.value)} className="input-field">
+            <select
+              id="paymentType"
+              value={paymentType}
+              onChange={(e) => {
+                setPaymentType(e.target.value);
+                setCheckoutKey(uuidv4());
+              }}
+              className="input-field"
+            >
               <option value="cash">Cash (Paid immediately)</option>
               <option value="credit">Credit (Customer to pay later)</option>
             </select>
             <small className="help-text">Choose if the customer pays now or buys on credit.</small>
           </div>
 
-          {/* Customer (for credit) */}
           {paymentType === 'credit' && (
             <div className="input-group">
               <label htmlFor="customerName" className="input-label">
@@ -312,7 +327,6 @@ const NewSale = () => {
             </div>
           )}
 
-          {/* Search Bar */}
           <div className="input-group">
             <label htmlFor="search" className="input-label">
               🔍 Search Products
@@ -348,7 +362,7 @@ const NewSale = () => {
             >
               <option value="">-- Select a product --</option>
               {filteredProducts.length > 0 ? (
-                filteredProducts.map(product => (
+                filteredProducts.map((product) => (
                   <option key={product._id} value={product._id}>
                     {product.name} - {formatCedis(product.sellingPrice)} ({product.quantityInStock} {product.unit} available)
                   </option>
@@ -380,7 +394,6 @@ const NewSale = () => {
                 </small>
               </div>
 
-              {/* ✅ NEW: Discount Input */}
               <div className="input-group">
                 <label htmlFor="discount" className="input-label">
                   💸 Discount (Optional)
@@ -392,21 +405,33 @@ const NewSale = () => {
                   onChange={(e) => setDiscount(e.target.value)}
                   placeholder="Enter discount amount (GH₵)"
                   min="0"
-                  max={quantity ? calculateTotalRevenue(getSelectedProductDetails()?.sellingPrice, parseInt(quantity)) : 0}
+                  max={
+                    quantity
+                      ? calculateTotalRevenue(getSelectedProductDetails()?.sellingPrice, parseInt(quantity, 10) || 0)
+                      : 0
+                  }
                   step="0.01"
                   className="input-field"
                 />
                 <small className="help-text">
-                  {discount && quantity ? `You're giving ${formatCedis(parseFloat(discount))} discount` : 'Enter amount to reduce from total (e.g., 20 for GH₵ 20 off)'}
+                  {discount && quantity
+                    ? `You're giving ${formatCedis(parseFloat(discount))} discount`
+                    : 'Enter amount to reduce from total (e.g., 20 for GH₵ 20 off)'}
                 </small>
               </div>
 
-              {/* ✅ Sale Preview with Discount */}
               {quantity && (
                 <div className="sale-preview">
                   <div className="preview-row">
                     <span>Subtotal:</span>
-                    <span>{formatCedis(calculateTotalRevenue(getSelectedProductDetails().sellingPrice, parseInt(quantity)))}</span>
+                    <span>
+                      {formatCedis(
+                        calculateTotalRevenue(
+                          getSelectedProductDetails()?.sellingPrice,
+                          parseInt(quantity, 10) || 0
+                        )
+                      )}
+                    </span>
                   </div>
                   {discount && parseFloat(discount) > 0 && (
                     <div className="preview-row discount">
@@ -416,16 +441,26 @@ const NewSale = () => {
                   )}
                   <div className="preview-row final">
                     <span>Final Price:</span>
-                    <span>{formatCedis(calculateTotalRevenue(getSelectedProductDetails().sellingPrice, parseInt(quantity)) - (parseFloat(discount) || 0))}</span>
+                    <span>
+                      {formatCedis(
+                        calculateFinalAmount(
+                          calculateTotalRevenue(
+                            getSelectedProductDetails()?.sellingPrice,
+                            parseInt(quantity, 10) || 0
+                          ),
+                          parseFloat(discount) || 0
+                        )
+                      )}
+                    </span>
                   </div>
                 </div>
               )}
             </>
           )}
 
-          <Button 
-            type="button" 
-            variant="primary" 
+          <Button
+            type="button"
+            variant="primary"
             onClick={addToCart}
             disabled={!selectedProduct || !quantity}
             fullWidth
@@ -434,10 +469,9 @@ const NewSale = () => {
           </Button>
         </div>
 
-        {/* Right: Shopping Cart */}
         <div className="cart-container">
           <h2 className="section-title">Shopping Cart ({cart.length})</h2>
-          
+
           {cart.length === 0 ? (
             <div className="empty-cart">
               <p>🛒 Cart is empty</p>
@@ -446,8 +480,8 @@ const NewSale = () => {
           ) : (
             <>
               <div className="cart-items">
-                {cart.map((item, index) => (
-                  <div key={index} className="cart-item">
+                {cart.map((item) => (
+                  <div key={item.productId} className="cart-item">
                     <div className="item-details">
                       <h4>{item.productName}</h4>
                       <p>{item.quantity} {item.unit} × {formatCedis(item.unitPrice)}</p>
@@ -462,7 +496,7 @@ const NewSale = () => {
                         )}
                         <span className="item-total">{formatCedis(item.finalAmount)}</span>
                       </div>
-                      <button 
+                      <button
                         className="remove-btn"
                         onClick={() => removeFromCart(item.productId)}
                       >
@@ -501,14 +535,17 @@ const NewSale = () => {
               </div>
 
               <div className="cart-actions">
-                <Button 
-                  variant="secondary" 
-                  onClick={() => setCart([])}
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setCart([]);
+                    setCheckoutKey(uuidv4());
+                  }}
                 >
                   Clear Cart
                 </Button>
-                <Button 
-                  variant="success" 
+                <Button
+                  variant="success"
                   onClick={completeSale}
                   loading={saving}
                 >
@@ -520,22 +557,24 @@ const NewSale = () => {
         </div>
       </div>
 
-      {/* ✅ Receipt Modal with Discount */}
       {showReceipt && receiptData && (
         <div className="modal-overlay" onClick={() => setShowReceipt(false)}>
           <div className="modal-content receipt-modal" onClick={(e) => e.stopPropagation()}>
             <div ref={receiptRef} className="receipt">
               <div className="header">
-                <h2>SALES RECEIPT</h2>
+                <h2>{receiptData.paymentType === 'credit' ? 'CREDIT INVOICE' : 'SALES RECEIPT'}</h2>
                 <p><strong>Fadila Enterprise</strong></p>
                 <p>Receipt #: {receiptData.receiptNumber}</p>
                 <p>{new Date(receiptData.saleDate).toLocaleString()}</p>
                 <p>Sold by: {receiptData.soldBy}</p>
+                {receiptData.paymentType === 'credit' && (
+                  <p>Customer: {receiptData.customerName}</p>
+                )}
               </div>
 
               <div className="items">
-                {receiptData.items.map((item, index) => (
-                  <div key={index}>
+                {receiptData.items.map((item) => (
+                  <div key={item.productId}>
                     <div className="item">
                       <div>
                         <strong>{item.productName}</strong>
@@ -574,7 +613,7 @@ const NewSale = () => {
                   <span><strong>{formatCedis(receiptData.totals.finalAmount)}</strong></span>
                 </div>
                 {receiptData.totals.totalDiscount > 0 && (
-                  <div className="item" style={{fontSize: '0.9em', color: '#10b981'}}>
+                  <div className="item" style={{ fontSize: '0.9em', color: '#10b981' }}>
                     <span>You Saved:</span>
                     <span>{formatCedis(receiptData.totals.totalDiscount)}</span>
                   </div>
@@ -594,10 +633,13 @@ const NewSale = () => {
               <Button variant="primary" onClick={handlePrint}>
                 🖨️ Print Receipt
               </Button>
-              <Button variant="success" onClick={() => {
-                setShowReceipt(false);
-                navigate('/sales/history');
-              }}>
+              <Button
+                variant="success"
+                onClick={() => {
+                  setShowReceipt(false);
+                  navigate('/sales/history');
+                }}
+              >
                 View Sales History
               </Button>
             </div>

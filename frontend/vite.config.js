@@ -56,12 +56,6 @@ export default defineConfig({
             purpose: 'any maskable'
           },
           {
-            src: '/icons/icon-384x384.png',
-            sizes: '384x384',
-            type: 'image/png',
-            purpose: 'any maskable'
-          },
-          {
             src: '/icons/icon-512x512.png',
             sizes: '512x512',
             type: 'image/png',
@@ -87,7 +81,7 @@ export default defineConfig({
             name: 'Dashboard',
             short_name: 'Dashboard',
             description: 'View sales dashboard',
-            url: '/dashboard',
+            url: '/',
             icons: [{ src: '/icons/icon-192x192.png', sizes: '192x192' }]
           }
         ]

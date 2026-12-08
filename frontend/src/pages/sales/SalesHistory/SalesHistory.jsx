@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
-import { useAuth } from '../../../context/AuthContext';
+import { useState, useEffect, useMemo } from 'react';
+import { useAuth } from '../../../hooks/useAuth';
 import { getAllSales, getMySales } from '../../../services/salesService';
 import { formatDateTime } from '../../../utils/formatDate';
-import { formatCedis } from '../../../utils/calculateProfit';
+import { formatCedis, fromCents, toCents } from '../../../utils/calculateProfit';
 import Loader from '../../../components/common/Loader/Loader';
 import toast from 'react-hot-toast';
 import './SalesHistory.css';
@@ -10,82 +10,87 @@ import './SalesHistory.css';
 const SalesHistory = () => {
   const { user } = useAuth();
   const [sales, setSales] = useState([]);
-  const [filteredSales, setFilteredSales] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [dateFilter, setDateFilter] = useState('all');
   const [loading, setLoading] = useState(true);
-  
-  // ✅ Pagination state
+
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage] = useState(20); // Show 20 sales per page
-  
+  const [itemsPerPage] = useState(20);
+
   const isCEO = user?.role === 'ceo';
 
   useEffect(() => {
-    fetchSales();
-  }, []);
+    let active = true;
+    const loader = isCEO ? getAllSales : getMySales;
+    loader()
+      .then((data) => {
+        if (active) setSales(data);
+      })
+      .catch((err) => {
+        if (active) {
+          console.error('Failed to load sales history:', err);
+          toast.error('Failed to load sales history');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isCEO]);
 
-  useEffect(() => {
-    filterSales();
-    setCurrentPage(1); // Reset to first page when filters change
-  }, [sales, searchTerm, dateFilter]);
-
-  const fetchSales = async () => {
-    setLoading(true);
-    try {
-      const data = isCEO ? await getAllSales() : await getMySales();
-      setSales(data);
-    } catch (error) {
-      toast.error('Failed to load sales history');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const filterSales = () => {
+  const filteredSales = useMemo(() => {
     let filtered = [...sales];
 
-    // Filter by search term
     if (searchTerm) {
-      filtered = filtered.filter(sale =>
-        sale.productName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        sale.sellerName?.toLowerCase().includes(searchTerm.toLowerCase())
+      const q = searchTerm.toLowerCase();
+      filtered = filtered.filter(
+        (sale) =>
+          sale.productName.toLowerCase().includes(q) ||
+          sale.sellerName?.toLowerCase().includes(q)
       );
     }
 
-    // Filter by date
     const now = new Date();
     if (dateFilter === 'today') {
-      filtered = filtered.filter(sale => {
+      filtered = filtered.filter((sale) => {
         const saleDate = new Date(sale.saleDate);
         return saleDate.toDateString() === now.toDateString();
       });
     } else if (dateFilter === 'week') {
       const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      filtered = filtered.filter(sale => new Date(sale.saleDate) >= weekAgo);
+      filtered = filtered.filter((sale) => new Date(sale.saleDate) >= weekAgo);
     } else if (dateFilter === 'month') {
       const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      filtered = filtered.filter(sale => new Date(sale.saleDate) >= monthAgo);
+      filtered = filtered.filter((sale) => new Date(sale.saleDate) >= monthAgo);
     }
 
-    setFilteredSales(filtered);
-  };
+    return filtered;
+  }, [sales, searchTerm, dateFilter]);
 
-  const calculateTotals = () => {
-    const totalRevenue = filteredSales.reduce((sum, sale) => sum + sale.totalAmount, 0);
-    const totalProfit = filteredSales.reduce((sum, sale) => sum + sale.profit, 0);
+  const totals = useMemo(() => {
+    const totalRevenueCents = filteredSales.reduce(
+      (sum, sale) => sum + toCents(sale.finalAmount ?? sale.totalAmount),
+      0
+    );
+    const totalProfitCents = isCEO
+      ? filteredSales.reduce((sum, sale) => sum + toCents(sale.profit || 0), 0)
+      : 0;
     const totalItems = filteredSales.reduce((sum, sale) => sum + sale.quantitySold, 0);
 
-    return { totalRevenue, totalProfit, totalItems };
-  };
+    return {
+      totalRevenue: fromCents(totalRevenueCents),
+      totalProfit: fromCents(totalProfitCents),
+      totalItems
+    };
+  }, [filteredSales, isCEO]);
 
-  // ✅ Pagination calculations
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
   const currentSales = filteredSales.slice(indexOfFirstItem, indexOfLastItem);
   const totalPages = Math.ceil(filteredSales.length / itemsPerPage);
 
-  // ✅ Pagination handlers
   const handlePageChange = (pageNumber) => {
     setCurrentPage(pageNumber);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -99,36 +104,28 @@ const SalesHistory = () => {
     if (currentPage < totalPages) handlePageChange(currentPage + 1);
   };
 
-  // ✅ Generate page numbers with ellipsis
   const getPageNumbers = () => {
     const pages = [];
     const maxPagesToShow = 5;
 
     if (totalPages <= maxPagesToShow) {
-      // Show all pages if total is 5 or less
       for (let i = 1; i <= totalPages; i++) {
         pages.push(i);
       }
+    } else if (currentPage <= 3) {
+      for (let i = 1; i <= 4; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
+    } else if (currentPage >= totalPages - 2) {
+      pages.push(1);
+      pages.push('...');
+      for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
     } else {
-      // Show pages with ellipsis
-      if (currentPage <= 3) {
-        // Near the start
-        for (let i = 1; i <= 4; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      } else if (currentPage >= totalPages - 2) {
-        // Near the end
-        pages.push(1);
-        pages.push('...');
-        for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
-      } else {
-        // In the middle
-        pages.push(1);
-        pages.push('...');
-        for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      }
+      pages.push(1);
+      pages.push('...');
+      for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
     }
 
     return pages;
@@ -137,8 +134,6 @@ const SalesHistory = () => {
   if (loading) {
     return <Loader fullScreen />;
   }
-
-  const totals = calculateTotals();
 
   return (
     <div className="page-container">
@@ -151,7 +146,6 @@ const SalesHistory = () => {
         </div>
       </div>
 
-      {/* Summary Cards */}
       <div className="summary-cards">
         <div className="summary-card">
           <div className="summary-icon">💰</div>
@@ -160,7 +154,6 @@ const SalesHistory = () => {
             <div className="summary-value">{formatCedis(totals.totalRevenue)}</div>
           </div>
         </div>
-        {/* ✅ Only show profit card to CEO */}
         {isCEO && (
           <div className="summary-card">
             <div className="summary-icon">📈</div>
@@ -186,14 +179,16 @@ const SalesHistory = () => {
         </div>
       </div>
 
-      {/* Filters */}
       <div className="filters-section">
         <div className="search-box">
           <input
             type="text"
             placeholder="🔍 Search by product or seller..."
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setCurrentPage(1);
+            }}
             className="search-input"
           />
         </div>
@@ -201,39 +196,49 @@ const SalesHistory = () => {
         <div className="date-filters">
           <button
             className={`filter-btn ${dateFilter === 'all' ? 'active' : ''}`}
-            onClick={() => setDateFilter('all')}
+            onClick={() => {
+              setDateFilter('all');
+              setCurrentPage(1);
+            }}
           >
             All Time
           </button>
           <button
             className={`filter-btn ${dateFilter === 'today' ? 'active' : ''}`}
-            onClick={() => setDateFilter('today')}
+            onClick={() => {
+              setDateFilter('today');
+              setCurrentPage(1);
+            }}
           >
             Today
           </button>
           <button
             className={`filter-btn ${dateFilter === 'week' ? 'active' : ''}`}
-            onClick={() => setDateFilter('week')}
+            onClick={() => {
+              setDateFilter('week');
+              setCurrentPage(1);
+            }}
           >
             Last 7 Days
           </button>
           <button
             className={`filter-btn ${dateFilter === 'month' ? 'active' : ''}`}
-            onClick={() => setDateFilter('month')}
+            onClick={() => {
+              setDateFilter('month');
+              setCurrentPage(1);
+            }}
           >
             Last 30 Days
           </button>
         </div>
       </div>
 
-      {/* ✅ Showing results info */}
       {filteredSales.length > 0 && (
         <div className="results-info">
           Showing {indexOfFirstItem + 1} to {Math.min(indexOfLastItem, filteredSales.length)} of {filteredSales.length} sales
         </div>
       )}
 
-      {/* Sales Table */}
       <div className="table-container">
         <table className="data-table">
           <thead>
@@ -242,8 +247,8 @@ const SalesHistory = () => {
               <th>Product</th>
               <th>Quantity</th>
               <th>Unit Price</th>
-              <th>Total Amount</th>
-              {/* ✅ Only show profit column to CEO */}
+              <th>Discount</th>
+              <th>Final Amount</th>
               {isCEO && <th>Profit</th>}
               {isCEO && <th>Sold By</th>}
               <th>Notes</th>
@@ -257,8 +262,8 @@ const SalesHistory = () => {
                   <td className="product-name">{sale.productName}</td>
                   <td>{sale.quantitySold}</td>
                   <td>{formatCedis(sale.unitPrice)}</td>
-                  <td className="revenue">{formatCedis(sale.totalAmount)}</td>
-                  {/* ✅ Only show profit cell to CEO */}
+                  <td>{sale.discount > 0 ? `-${formatCedis(sale.discount)}` : '-'}</td>
+                  <td className="revenue">{formatCedis(sale.finalAmount ?? sale.totalAmount)}</td>
                   {isCEO && <td className="profit">{formatCedis(sale.profit)}</td>}
                   {isCEO && <td>{sale.sellerName}</td>}
                   <td className="notes-cell">{sale.notes || '-'}</td>
@@ -266,7 +271,7 @@ const SalesHistory = () => {
               ))
             ) : (
               <tr>
-                <td colSpan={isCEO ? "8" : "6"} className="no-data">
+                <td colSpan={isCEO ? '9' : '7'} className="no-data">
                   No sales found
                 </td>
               </tr>
@@ -275,7 +280,6 @@ const SalesHistory = () => {
         </table>
       </div>
 
-      {/* ✅ Pagination Controls */}
       {filteredSales.length > itemsPerPage && (
         <div className="pagination">
           <button

@@ -22,17 +22,18 @@ const AddProduct = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    fetchCategories();
+    let active = true;
+    getProductCategories()
+      .then((data) => {
+        if (active) setCategories(data);
+      })
+      .catch((error) => {
+        console.error('Error fetching categories:', error);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
-
-  const fetchCategories = async () => {
-    try {
-      const data = await getProductCategories();
-      setCategories(data);
-    } catch (error) {
-      console.error('Error fetching categories:', error);
-    }
-  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;

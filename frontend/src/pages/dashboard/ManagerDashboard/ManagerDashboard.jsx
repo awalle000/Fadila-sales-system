@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../../context/AuthContext';
+import { useAuth } from '../../../hooks/useAuth';
 import { getDashboardOverview, getMySales } from '../../../services/salesService';
 import { getLowStockProducts } from '../../../services/productService';
+import { formatCedis } from '../../../utils/calculateProfit';
 import LowStockAlert from '../../../components/alerts/LowStockAlert/LowStockAlert';
 import Loader from '../../../components/common/Loader/Loader';
 import { formatDate } from '../../../utils/formatDate';
@@ -17,17 +18,9 @@ const ManagerDashboard = () => {
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
-  // 🔐 Prevent duplicate API calls (React StrictMode / HMR safe)
   const hasFetched = useRef(false);
 
-  useEffect(() => {
-    if (hasFetched.current) return;
-    hasFetched.current = true;
-
-    fetchDashboardData();
-  }, []);
-
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async () => {
     setLoading(true);
 
     try {
@@ -38,7 +31,7 @@ const ManagerDashboard = () => {
       ]);
 
       setDashboardData(overview || {});
-      setMySales((sales || []).slice(0, 5)); // last 5 sales only
+      setMySales((sales || []).slice(0, 5));
       setLowStockProducts(lowStock || []);
     } catch (error) {
       if (error?.response?.status !== 404) {
@@ -48,7 +41,14 @@ const ManagerDashboard = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (hasFetched.current) return;
+    hasFetched.current = true;
+
+    fetchDashboardData();
+  }, [fetchDashboardData]);
 
   if (loading) {
     return <Loader fullScreen />;
@@ -163,7 +163,7 @@ const ManagerDashboard = () => {
                     <td className="product-name">{sale.productName}</td>
                     <td>{sale.quantitySold}</td>
                     <td className="revenue">
-                      GH₵ {sale.totalAmount?.toFixed(2)}
+                      {formatCedis(sale.finalAmount ?? sale.totalAmount)}
                     </td>
                   </tr>
                 ))

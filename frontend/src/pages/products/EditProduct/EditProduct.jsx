@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { useAuth } from '../../../hooks/useAuth';
 import { getProduct, updateProduct, adjustStock, getProductCategories } from '../../../services/productService';
 import Button from '../../../components/common/Button/Button';
 import Input from '../../../components/common/Input/Input';
@@ -10,6 +11,7 @@ import './EditProduct.css';
 
 const EditProduct = () => {
   const { id } = useParams();
+  const { isCEO } = useAuth();
   const [formData, setFormData] = useState(null);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -18,11 +20,7 @@ const EditProduct = () => {
   const [stockAdjustment, setStockAdjustment] = useState({ quantity: '', reason: '' });
   const navigate = useNavigate();
 
-  useEffect(() => {
-    fetchData();
-  }, [id]);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [productData, categoriesData] = await Promise.all([
@@ -31,17 +29,42 @@ const EditProduct = () => {
       ]);
       setFormData(productData);
       setCategories(categoriesData);
-    } catch (error) {
+    } catch (err) {
+      console.error('Failed to load product:', err);
       toast.error('Failed to load product');
       navigate('/products');
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, navigate]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([getProduct(id), getProductCategories()])
+      .then(([productData, categoriesData]) => {
+        if (active) {
+          setFormData(productData);
+          setCategories(categoriesData);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          console.error('Failed to load product:', err);
+          toast.error('Failed to load product');
+          navigate('/products');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, navigate]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
   const handleSubmit = async (e) => {
@@ -49,12 +72,20 @@ const EditProduct = () => {
     setSaving(true);
 
     try {
-      await updateProduct(id, {
-        ...formData,
-        costPrice: parseFloat(formData.costPrice),
+      const payload = {
+        name: formData.name,
+        category: formData.category,
         sellingPrice: parseFloat(formData.sellingPrice),
-        lowStockThreshold: parseInt(formData.lowStockThreshold)
-      });
+        lowStockThreshold: parseInt(formData.lowStockThreshold, 10),
+        unit: formData.unit,
+        description: formData.description
+      };
+
+      if (isCEO && formData.costPrice !== undefined) {
+        payload.costPrice = parseFloat(formData.costPrice);
+      }
+
+      await updateProduct(id, payload);
 
       toast.success('Product updated successfully!');
       navigate('/products');
@@ -72,7 +103,7 @@ const EditProduct = () => {
     }
 
     try {
-      await adjustStock(id, parseInt(stockAdjustment.quantity), stockAdjustment.reason);
+      await adjustStock(id, parseInt(stockAdjustment.quantity, 10), stockAdjustment.reason);
       toast.success('Stock adjusted successfully!');
       setShowStockModal(false);
       setStockAdjustment({ quantity: '', reason: '' });
@@ -82,7 +113,7 @@ const EditProduct = () => {
     }
   };
 
-  if (loading) {
+  if (loading || !formData) {
     return <Loader fullScreen />;
   }
 
@@ -126,22 +157,24 @@ const EditProduct = () => {
                 required
               />
               <datalist id="categories">
-                {categories.map(cat => (
+                {categories.map((cat) => (
                   <option key={cat} value={cat} />
                 ))}
               </datalist>
             </div>
 
-            <Input
-              label="Cost Price (GH₵)"
-              type="number"
-              name="costPrice"
-              value={formData.costPrice}
-              onChange={handleChange}
-              step="0.01"
-              min="0"
-              required
-            />
+            {isCEO && (
+              <Input
+                label="Cost Price (GH₵)"
+                type="number"
+                name="costPrice"
+                value={formData.costPrice ?? ''}
+                onChange={handleChange}
+                step="0.01"
+                min="0"
+                required
+              />
+            )}
 
             <Input
               label="Selling Price (GH₵)"
@@ -160,7 +193,7 @@ const EditProduct = () => {
               name="lowStockThreshold"
               value={formData.lowStockThreshold}
               onChange={handleChange}
-              min="1"
+              min="0"
               required
             />
 
@@ -212,7 +245,6 @@ const EditProduct = () => {
         </form>
       </div>
 
-      {/* Stock Adjustment Modal */}
       <Modal
         isOpen={showStockModal}
         onClose={() => setShowStockModal(false)}
@@ -225,7 +257,7 @@ const EditProduct = () => {
             type="number"
             name="quantity"
             value={stockAdjustment.quantity}
-            onChange={(e) => setStockAdjustment(prev => ({ ...prev, quantity: e.target.value }))}
+            onChange={(e) => setStockAdjustment((prev) => ({ ...prev, quantity: e.target.value }))}
             placeholder="e.g., +10 or -5"
             required
           />
@@ -236,7 +268,7 @@ const EditProduct = () => {
             type="text"
             name="reason"
             value={stockAdjustment.reason}
-            onChange={(e) => setStockAdjustment(prev => ({ ...prev, reason: e.target.value }))}
+            onChange={(e) => setStockAdjustment((prev) => ({ ...prev, reason: e.target.value }))}
             placeholder="e.g., New stock arrival, Damaged goods"
           />
 

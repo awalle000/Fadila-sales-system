@@ -1,9 +1,11 @@
-import React, { useMemo, useState, useEffect } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import { useMemo, useState, useEffect, useCallback } from 'react';
+import { v4 as uuidv4 } from 'uuid';
+import { useAuth } from '../../hooks/useAuth';
 import Button from '../../components/common/Button/Button';
 import './Invoices.css';
 import { format as formatDateFn } from 'date-fns';
 import { formatCedis } from '../../utils/calculateProfit';
+import toast from 'react-hot-toast';
 import {
   getInvoices,
   updateInvoice as updateInvoiceAPI,
@@ -15,85 +17,143 @@ const Invoices = () => {
   const { user } = useAuth();
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [dueDateInput, setDueDateInput] = useState('');
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentNote, setPaymentNote] = useState('');
+  const [paymentKey, setPaymentKey] = useState(() => uuidv4());
   const [filterStatus, setFilterStatus] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
 
   const isManagerOrCEO = user?.role === 'manager' || user?.role === 'ceo';
 
-  useEffect(() => {
-    fetchInvoices();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterStatus]);
-
-  const fetchInvoices = async () => {
+  const fetchInvoices = useCallback(async (bypassCache = false, status = filterStatus) => {
     setLoading(true);
     try {
-      const data = await getInvoices(filterStatus ? { status: filterStatus } : {});
+      const data = await getInvoices(
+        status ? { status } : {},
+        { bypassCache }
+      );
       setInvoices(data);
     } catch (err) {
       console.error(err);
+      toast.error(err.response?.data?.message || 'Failed to load invoices');
     } finally {
       setLoading(false);
     }
-  };
+  }, [filterStatus]);
+
+  useEffect(() => {
+    let active = true;
+    getInvoices(filterStatus ? { status: filterStatus } : {})
+      .then((data) => {
+        if (active) setInvoices(data);
+      })
+      .catch((err) => {
+        if (active) {
+          console.error(err);
+          toast.error(err.response?.data?.message || 'Failed to load invoices');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filterStatus]);
 
   const sorted = useMemo(() => {
-    return [...invoices].sort((a, b) => new Date(b.saleDate) - new Date(a.saleDate));
-  }, [invoices]);
+    const q = searchTerm.trim().toLowerCase();
+    const filtered = q
+      ? invoices.filter(
+          (inv) =>
+            (inv.receiptNumber || '').toLowerCase().includes(q) ||
+            (inv.customerName || '').toLowerCase().includes(q) ||
+            (inv.sellerName || inv.soldBy?.name || '').toLowerCase().includes(q)
+        )
+      : invoices;
+    return [...filtered].sort((a, b) => new Date(b.saleDate) - new Date(a.saleDate));
+  }, [invoices, searchTerm]);
 
   const openInvoice = (inv) => {
     setSelectedInvoice(inv);
     setDueDateInput(inv?.dueDate ? inv.dueDate.split('T')[0] : '');
     setPaymentAmount('');
     setPaymentNote('');
+    setPaymentKey(uuidv4());
   };
 
   const handleSetDueDate = async () => {
-    if (!selectedInvoice) return;
+    if (!selectedInvoice || saving) return;
+    setSaving(true);
     try {
-      const updated = await updateInvoiceAPI(selectedInvoice._id, { dueDate: dueDateInput || null });
-      await fetchInvoices();
+      const updated = await updateInvoiceAPI(selectedInvoice._id, {
+        dueDate: dueDateInput || null
+      });
+      await fetchInvoices(true);
       setSelectedInvoice(updated);
+      toast.success('Due date updated');
     } catch (err) {
       console.error(err);
+      toast.error(err.response?.data?.message || 'Failed to update due date');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAddPayment = async () => {
-    if (!selectedInvoice) return;
+    if (!selectedInvoice || saving) return;
     const amt = parseFloat(paymentAmount);
-    if (isNaN(amt) || amt <= 0) return;
+    if (Number.isNaN(amt) || amt <= 0) {
+      toast.error('Please enter a valid positive payment amount');
+      return;
+    }
+    setSaving(true);
     try {
-      const updated = await recordPaymentAPI(selectedInvoice._id, amt, paymentNote);
+      const updated = await recordPaymentAPI(
+        selectedInvoice._id,
+        amt,
+        paymentNote,
+        paymentKey
+      );
       setPaymentAmount('');
       setPaymentNote('');
-      await fetchInvoices();
+      setPaymentKey(uuidv4());
+      await fetchInvoices(true);
       setSelectedInvoice(updated);
+      toast.success('Payment recorded successfully');
     } catch (err) {
       console.error(err);
+      toast.error(err.response?.data?.message || 'Failed to record payment');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleDelete = async (id) => {
     if (!window.confirm('Delete this invoice? This cannot be undone.')) return;
+    setSaving(true);
     try {
       await deleteInvoiceAPI(id);
-      await fetchInvoices();
+      await fetchInvoices(true);
       setSelectedInvoice(null);
+      toast.success('Invoice deleted');
     } catch (err) {
       console.error(err);
+      toast.error(err.response?.data?.message || 'Failed to delete invoice');
+    } finally {
+      setSaving(false);
     }
   };
 
-  // --- Print invoice ---
   const generateReceiptHTML = (inv) => {
     const seller = inv.sellerName || inv.soldBy?.name || 'Unknown';
     const date = formatDateFn(new Date(inv.saleDate), 'PPpp');
-    const itemsHTML = inv.items.map(it => {
-      return `
+    const itemsHTML = inv.items
+      .map(
+        (it) => `
         <tr>
           <td style="padding:6px 8px; border-bottom:1px solid #eee;">
             <strong>${it.productName}</strong><br/>
@@ -104,11 +164,13 @@ const Invoices = () => {
             ${formatCedis(it.finalAmount)}
           </td>
         </tr>
-      `;
-    }).join('');
+      `
+      )
+      .join('');
 
-    const paymentsHTML = (inv.payments || []).map(p => {
-      return `
+    const paymentsHTML = (inv.payments || [])
+      .map(
+        (p) => `
         <tr>
           <td style="padding:4px 8px; border-bottom:1px solid #f6f6f6;">
             ${formatDateFn(new Date(p.date), 'PPpp')} ${p.note ? ` - ${p.note}` : ''}
@@ -117,10 +179,13 @@ const Invoices = () => {
             ${formatCedis(p.amount)}
           </td>
         </tr>
-      `;
-    }).join('');
+      `
+      )
+      .join('');
 
-    const dueDateLine = inv.dueDate ? `<div>Due Date: ${formatDateFn(new Date(inv.dueDate), 'PP')}</div>` : '';
+    const dueDateLine = inv.dueDate
+      ? `<div>Due Date: ${formatDateFn(new Date(inv.dueDate), 'PP')}</div>`
+      : '';
 
     return `
       <!doctype html>
@@ -138,7 +203,6 @@ const Invoices = () => {
             tfoot td { font-weight:800; font-size:1.05rem; }
             .totals { margin-top:12px; width:100%; max-width:420px; float:right; }
             .small { color:#6b7280; font-size:0.9rem; }
-            .center { text-align:center; }
             @media print {
               body { background: #fff; }
               .receipt { box-shadow:none; border-radius:0; }
@@ -155,6 +219,7 @@ const Invoices = () => {
               <div class="meta">
                 <div>Invoice #: <strong>${inv.receiptNumber}</strong></div>
                 <div>${date}</div>
+                <div>Customer: ${inv.customerName || 'Walk-in'}</div>
                 <div>Sold by: ${seller}</div>
                 ${dueDateLine}
               </div>
@@ -218,42 +283,53 @@ const Invoices = () => {
       const html = generateReceiptHTML(inv);
       const printWindow = window.open('', '_blank', 'width=800,height=800');
       if (!printWindow) {
-        alert('Please allow popups for this site to print invoices.');
+        toast.error('Please allow popups for this site to print invoices.');
         return;
       }
       printWindow.document.open();
       printWindow.document.write(html);
       printWindow.document.close();
-      // Wait for content to load before printing
       printWindow.onload = () => {
         printWindow.focus();
         printWindow.print();
       };
     } catch (err) {
       console.error('Print error', err);
-      alert('Failed to open print dialog.');
+      toast.error('Failed to open print dialog.');
     }
   };
-  // --- End print invoice ---
 
   return (
     <div className="page-container invoices-page">
       <div className="page-header">
         <h1 className="page-title">🧾 Invoices</h1>
-        <p className="page-subtitle">All invoices (credit & cash). Managers & CEO can set due dates and record payments.</p>
+        <p className="page-subtitle">Credit invoices & payment tracking. Managers & CEO can set due dates and record payments.</p>
       </div>
 
       <div className="invoices-layout">
         <div className="invoices-list">
           <div className="invoices-list-header">
             <h3>Recent Invoices</h3>
-            <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
-              <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <input
+                type="text"
+                placeholder="Search # or customer"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #d1d5db' }}
+              />
+              <select
+                value={filterStatus}
+                onChange={(e) => {
+                  setLoading(true);
+                  setFilterStatus(e.target.value);
+                }}
+              >
                 <option value="">All</option>
                 <option value="pending">Outstanding</option>
                 <option value="paid">Paid</option>
               </select>
-              <div>{invoices.length} total</div>
+              <div>{sorted.length} total</div>
             </div>
           </div>
 
@@ -261,15 +337,21 @@ const Invoices = () => {
             <div>Loading...</div>
           ) : sorted.length === 0 ? (
             <div className="empty">
-              <p>No invoices yet</p>
+              <p>No invoices found</p>
             </div>
           ) : (
             <ul>
-              {sorted.map(inv => (
-                <li key={inv._id} className={`invoice-row ${inv.status === 'paid' ? 'paid' : ''}`} onClick={() => openInvoice(inv)}>
+              {sorted.map((inv) => (
+                <li
+                  key={inv._id}
+                  className={`invoice-row ${inv.status === 'paid' ? 'paid' : ''}`}
+                  onClick={() => openInvoice(inv)}
+                >
                   <div className="left">
-                    <div className="inv-title">{inv.receiptNumber}</div>
-                    <div className="inv-sub">By: {inv.sellerName || inv.soldBy?.name} • {formatDateFn(new Date(inv.saleDate), 'Pp')}</div>
+                    <div className="inv-title">{inv.receiptNumber} — {inv.customerName}</div>
+                    <div className="inv-sub">
+                      By: {inv.sellerName || inv.soldBy?.name} • {formatDateFn(new Date(inv.saleDate), 'Pp')}
+                    </div>
                   </div>
                   <div className="right">
                     <div className="inv-amount">{formatCedis(inv.totals.finalAmount)}</div>
@@ -291,7 +373,9 @@ const Invoices = () => {
               <div className="inv-actions-row">
                 <div>
                   <h2>{selectedInvoice.receiptNumber}</h2>
-                  <div className="small">Sold by: {selectedInvoice.sellerName || selectedInvoice.soldBy?.name} • {formatDateFn(new Date(selectedInvoice.saleDate), 'Pp')}</div>
+                  <div className="small">
+                    Sold by: {selectedInvoice.sellerName || selectedInvoice.soldBy?.name} • {formatDateFn(new Date(selectedInvoice.saleDate), 'Pp')}
+                  </div>
                   <div className="small">Customer: {selectedInvoice.customerName}</div>
                   <div className="small">Payment type: {selectedInvoice.paymentType}</div>
                 </div>
@@ -299,7 +383,9 @@ const Invoices = () => {
                   <div className="big-amount">{formatCedis(selectedInvoice.totals.finalAmount)}</div>
                   <div className={`status-badge ${selectedInvoice.status}`}>{selectedInvoice.status}</div>
                   <div style={{ marginTop: 8 }}>
-                    <Button variant="primary" onClick={() => handlePrintInvoice(selectedInvoice)}>🖨️ Print Invoice</Button>
+                    <Button variant="primary" onClick={() => handlePrintInvoice(selectedInvoice)}>
+                      🖨️ Print Invoice
+                    </Button>
                   </div>
                 </div>
               </div>
@@ -309,7 +395,8 @@ const Invoices = () => {
                 {selectedInvoice.items.map((it, idx) => (
                   <div key={idx} className="inv-item">
                     <div>
-                      <strong>{it.productName}</strong> <small>({it.quantity} {it.unit} × {formatCedis(it.unitPrice)})</small>
+                      <strong>{it.productName}</strong>{' '}
+                      <small>({it.quantity} {it.unit} × {formatCedis(it.unitPrice)})</small>
                       {it.discount > 0 && <div className="item-discount">Discount: -{formatCedis(it.discount)}</div>}
                     </div>
                     <div className="item-right">{formatCedis(it.finalAmount)}</div>
@@ -324,14 +411,18 @@ const Invoices = () => {
                 )}
                 <div className="final"><span>Total:</span><span>{formatCedis(selectedInvoice.totals.finalAmount)}</span></div>
                 <div><span>Remaining:</span><span>{formatCedis(selectedInvoice.remainingBalance)}</span></div>
-                {selectedInvoice.dueDate && <div><span>Due Date:</span><span>{formatDateFn(new Date(selectedInvoice.dueDate), 'P')}</span></div>}
+                {selectedInvoice.dueDate && (
+                  <div><span>Due Date:</span><span>{formatDateFn(new Date(selectedInvoice.dueDate), 'P')}</span></div>
+                )}
               </div>
 
               <div className="inv-payments">
                 <h3>Payments</h3>
-                {selectedInvoice.payments.length === 0 ? <p>No payments yet</p> : (
+                {selectedInvoice.payments.length === 0 ? (
+                  <p>No payments yet</p>
+                ) : (
                   <ul>
-                    {selectedInvoice.payments.map(p => (
+                    {selectedInvoice.payments.map((p) => (
                       <li key={p._id || p.id}>
                         <div>{formatDateFn(new Date(p.date), 'Pp')}</div>
                         <div>{formatCedis(p.amount)}</div>
@@ -348,22 +439,50 @@ const Invoices = () => {
                     <div className="control-group">
                       <label>Set due date</label>
                       <input type="date" value={dueDateInput} onChange={(e) => setDueDateInput(e.target.value)} />
-                      <Button variant="primary" onClick={handleSetDueDate}>Set Due Date</Button>
+                      <Button variant="primary" onClick={handleSetDueDate} loading={saving}>
+                        Set Due Date
+                      </Button>
                     </div>
 
-                    <div className="control-group">
-                      <label>Record payment (partial)</label>
-                      <input type="number" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} placeholder="Amount" />
-                      <input type="text" value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} placeholder="Note (optional)" />
-                      <Button variant="success" onClick={handleAddPayment} disabled={!paymentAmount}>Record Payment</Button>
-                    </div>
+                    {selectedInvoice.status !== 'paid' && (
+                      <div className="control-group">
+                        <label>Record payment (partial)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={paymentAmount}
+                          onChange={(e) => {
+                            setPaymentAmount(e.target.value);
+                            setPaymentKey(uuidv4());
+                          }}
+                          placeholder="Amount"
+                        />
+                        <input
+                          type="text"
+                          value={paymentNote}
+                          onChange={(e) => setPaymentNote(e.target.value)}
+                          placeholder="Note (optional)"
+                        />
+                        <Button
+                          variant="success"
+                          onClick={handleAddPayment}
+                          disabled={!paymentAmount || saving}
+                          loading={saving}
+                        >
+                          Record Payment
+                        </Button>
+                      </div>
+                    )}
                   </>
                 )}
 
                 <div className="control-group-inline">
                   <Button variant="secondary" onClick={() => setSelectedInvoice(null)}>Close</Button>
                   {user?.role === 'ceo' && (
-                    <Button variant="danger" onClick={() => handleDelete(selectedInvoice._id)}>Delete Invoice</Button>
+                    <Button variant="danger" onClick={() => handleDelete(selectedInvoice._id)} loading={saving}>
+                      Delete Invoice
+                    </Button>
                   )}
                 </div>
               </div>

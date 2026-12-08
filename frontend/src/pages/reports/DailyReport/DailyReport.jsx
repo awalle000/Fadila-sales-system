@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAuth } from '../../../hooks/useAuth';
 import { getDailyReport } from '../../../services/salesService';
 import { getTodayDate } from '../../../utils/formatDate';
 import Button from '../../../components/common/Button/Button';
@@ -7,6 +8,7 @@ import toast from 'react-hot-toast';
 import './DailyReport.css';
 
 const DailyReport = () => {
+  const { isCEO } = useAuth();
   const [selectedDate, setSelectedDate] = useState(getTodayDate());
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -20,13 +22,11 @@ const DailyReport = () => {
     setLoading(true);
     try {
       const data = await getDailyReport(selectedDate);
-console.log('📊 Daily Report Data:', data); // ✅ Debug log
-console.log('📅 Selected Date:', selectedDate); // ✅ Debug log
-setReport(data);
+      setReport(data);
 
-if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
-  toast('No sales data found for this date', { icon: 'ℹ️' });
-}
+      if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
+        toast('No sales data found for this date', { icon: 'ℹ️' });
+      }
     } catch (error) {
       toast.error('Failed to load daily report');
       console.error('Report error:', error);
@@ -34,7 +34,7 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
     } finally {
       setLoading(false);
     }
-  };  
+  };
 
   return (
     <div className="page-container">
@@ -43,7 +43,6 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
         <p className="page-subtitle">View sales performance for a specific day</p>
       </div>
 
-      {/* Date Selector */}
       <div className="report-controls">
         <div className="date-selector">
           <label htmlFor="date">Select Date:</label>
@@ -65,7 +64,6 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
 
       {report && !loading && (
         <>
-          {/* Summary Section */}
           <div className="report-summary">
             <div className="summary-card">
               <div className="summary-icon">🧾</div>
@@ -86,37 +84,40 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
             <div className="summary-card">
               <div className="summary-icon">💰</div>
               <div className="summary-content">
-                <h3>Revenue</h3>
+                <h3>Net Revenue</h3>
                 <div className="summary-value">{report.summary?.totalRevenue || 'GH₵ 0.00'}</div>
               </div>
             </div>
 
-            <div className="summary-card">
-              <div className="summary-icon">💵</div>
-              <div className="summary-content">
-                <h3>Cost</h3>
-                <div className="summary-value cost">{report.summary?.totalCost || 'GH₵ 0.00'}</div>
-              </div>
-            </div>
+            {isCEO && (
+              <>
+                <div className="summary-card">
+                  <div className="summary-icon">💵</div>
+                  <div className="summary-content">
+                    <h3>Cost</h3>
+                    <div className="summary-value cost">{report.summary?.totalCost || 'GH₵ 0.00'}</div>
+                  </div>
+                </div>
 
-            <div className="summary-card">
-              <div className="summary-icon">📈</div>
-              <div className="summary-content">
-                <h3>Profit</h3>
-                <div className="summary-value profit">{report.summary?.totalProfit || 'GH₵ 0.00'}</div>
-              </div>
-            </div>
+                <div className="summary-card">
+                  <div className="summary-icon">📈</div>
+                  <div className="summary-content">
+                    <h3>Profit</h3>
+                    <div className="summary-value profit">{report.summary?.totalProfit || 'GH₵ 0.00'}</div>
+                  </div>
+                </div>
 
-            <div className="summary-card">
-              <div className="summary-icon">📊</div>
-              <div className="summary-content">
-                <h3>Profit Margin</h3>
-                <div className="summary-value">{report.summary?.profitMargin || '0%'}</div>
-              </div>
-            </div>
+                <div className="summary-card">
+                  <div className="summary-icon">📊</div>
+                  <div className="summary-content">
+                    <h3>Profit Margin</h3>
+                    <div className="summary-value">{report.summary?.profitMargin || '0%'}</div>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
-          {/* Product Breakdown */}
           {report.productBreakdown && report.productBreakdown.length > 0 ? (
             <div className="report-section">
               <h2 className="section-title">📦 Product Breakdown</h2>
@@ -127,7 +128,7 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
                       <th>Product</th>
                       <th>Quantity Sold</th>
                       <th>Revenue</th>
-                      <th>Profit</th>
+                      {isCEO && <th>Profit</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -136,7 +137,7 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
                         <td className="product-name">{product.productName}</td>
                         <td>{product.quantitySold}</td>
                         <td className="revenue">{product.revenue}</td>
-                        <td className="profit">{product.profit}</td>
+                        {isCEO && <td className="profit">{product.profit}</td>}
                       </tr>
                     ))}
                   </tbody>
@@ -149,8 +150,7 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
             </div>
           )}
 
-          {/* Status Badge */}
-          {report.summary && (
+          {isCEO && report.summary && report.summary.isProfitable !== undefined && (
             <div className={`status-banner ${report.summary.isProfitable ? 'profitable' : 'loss'}`}>
               {report.summary.isProfitable ? '✅ Profitable Day' : '⚠️ Loss Day'}
             </div>
@@ -160,7 +160,7 @@ if (!data || (data.productBreakdown && data.productBreakdown.length === 0)) {
 
       {!report && !loading && (
         <div className="no-report">
-          <p>📊 Select a date and click "Generate Report" to view daily sales data</p>
+          <p>📊 Select a date and click &quot;Generate Report&quot; to view daily sales data</p>
         </div>
       )}
     </div>

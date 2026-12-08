@@ -1,65 +1,70 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../../../hooks/useAuth';
 import { getAllProducts } from '../../../services/productService';
-import { formatCedis } from '../../../utils/calculateProfit';
+import { formatCedis, fromCents, toCents } from '../../../utils/calculateProfit';
 import Loader from '../../../components/common/Loader/Loader';
 import toast from 'react-hot-toast';
 import './StockOverview.css';
 
 const StockOverview = () => {
+  const { isCEO } = useAuth();
   const [products, setProducts] = useState([]);
-  const [filteredProducts, setFilteredProducts] = useState([]);
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(true);
-  
-  // ✅ Pagination state
+
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage] = useState(20); // Show 20 items per page
-  
+  const [itemsPerPage] = useState(20);
+
   const navigate = useNavigate();
 
   useEffect(() => {
-    fetchProducts();
+    let active = true;
+    getAllProducts()
+      .then((data) => {
+        if (active) setProducts(data);
+      })
+      .catch((err) => {
+        if (active) {
+          console.error('Failed to load products:', err);
+          toast.error('Failed to load products');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  useEffect(() => {
-    filterProducts();
-    setCurrentPage(1); // Reset to first page when filter changes
+  const filteredProducts = useMemo(() => {
+    if (filter === 'low') {
+      return products.filter((p) => p.quantityInStock <= p.lowStockThreshold && p.quantityInStock > 0);
+    }
+    if (filter === 'out') {
+      return products.filter((p) => p.quantityInStock === 0);
+    }
+    if (filter === 'good') {
+      return products.filter((p) => p.quantityInStock > p.lowStockThreshold);
+    }
+    return products;
   }, [products, filter]);
 
-  const fetchProducts = async () => {
-    setLoading(true);
-    try {
-      const data = await getAllProducts();
-      setProducts(data);
-    } catch (error) {
-      toast.error('Failed to load products');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const filterProducts = () => {
-    let filtered = [...products];
-
-    if (filter === 'low') {
-      filtered = filtered.filter(p => p.quantityInStock <= p.lowStockThreshold && p.quantityInStock > 0);
-    } else if (filter === 'out') {
-      filtered = filtered.filter(p => p.quantityInStock === 0);
-    } else if (filter === 'good') {
-      filtered = filtered.filter(p => p.quantityInStock > p.lowStockThreshold);
-    }
-
-    setFilteredProducts(filtered);
-  };
-
-  const calculateInventoryValue = () => {
-    const totalValue = filteredProducts.reduce((sum, p) => sum + (p.costPrice * p.quantityInStock), 0);
-    const potentialRevenue = filteredProducts.reduce((sum, p) => sum + (p.sellingPrice * p.quantityInStock), 0);
-    const potentialProfit = potentialRevenue - totalValue;
-
-    return { totalValue, potentialRevenue, potentialProfit };
-  };
+  const inventoryValue = useMemo(() => {
+    const totalValueCents = isCEO
+      ? filteredProducts.reduce((sum, p) => sum + toCents(p.costPrice || 0) * p.quantityInStock, 0)
+      : 0;
+    const potentialRevenueCents = filteredProducts.reduce(
+      (sum, p) => sum + toCents(p.sellingPrice || 0) * p.quantityInStock,
+      0
+    );
+    return {
+      totalValue: fromCents(totalValueCents),
+      potentialRevenue: fromCents(potentialRevenueCents),
+      potentialProfit: fromCents(potentialRevenueCents - totalValueCents)
+    };
+  }, [filteredProducts, isCEO]);
 
   const getStockStatus = (product) => {
     if (product.quantityInStock === 0) return 'out-of-stock';
@@ -73,13 +78,11 @@ const StockOverview = () => {
     return '🟢 In Stock';
   };
 
-  // ✅ Pagination calculations
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
   const currentProducts = filteredProducts.slice(indexOfFirstItem, indexOfLastItem);
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage);
 
-  // ✅ Pagination handlers
   const handlePageChange = (pageNumber) => {
     setCurrentPage(pageNumber);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -93,29 +96,26 @@ const StockOverview = () => {
     if (currentPage < totalPages) handlePageChange(currentPage + 1);
   };
 
-  // ✅ Generate page numbers
   const getPageNumbers = () => {
     const pages = [];
     const maxPagesToShow = 5;
 
     if (totalPages <= maxPagesToShow) {
       for (let i = 1; i <= totalPages; i++) pages.push(i);
+    } else if (currentPage <= 3) {
+      for (let i = 1; i <= 4; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
+    } else if (currentPage >= totalPages - 2) {
+      pages.push(1);
+      pages.push('...');
+      for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
     } else {
-      if (currentPage <= 3) {
-        for (let i = 1; i <= 4; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      } else if (currentPage >= totalPages - 2) {
-        pages.push(1);
-        pages.push('...');
-        for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
-      } else {
-        pages.push(1);
-        pages.push('...');
-        for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      }
+      pages.push(1);
+      pages.push('...');
+      for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
     }
 
     return pages;
@@ -125,9 +125,10 @@ const StockOverview = () => {
     return <Loader fullScreen />;
   }
 
-  const inventoryValue = calculateInventoryValue();
-  const lowStockCount = products.filter(p => p.quantityInStock <= p.lowStockThreshold && p.quantityInStock > 0).length;
-  const outOfStockCount = products.filter(p => p.quantityInStock === 0).length;
+  const lowStockCount = products.filter(
+    (p) => p.quantityInStock <= p.lowStockThreshold && p.quantityInStock > 0
+  ).length;
+  const outOfStockCount = products.filter((p) => p.quantityInStock === 0).length;
 
   return (
     <div className="page-container">
@@ -136,16 +137,17 @@ const StockOverview = () => {
         <p className="page-subtitle">Monitor your inventory levels</p>
       </div>
 
-      {/* Inventory Summary */}
       <div className="inventory-summary">
-        <div className="summary-card">
-          <div className="summary-icon">💰</div>
-          <div className="summary-content">
-            <h3>Inventory Value</h3>
-            <div className="summary-value">{formatCedis(inventoryValue.totalValue)}</div>
-            <small>Cost price of stock</small>
+        {isCEO && (
+          <div className="summary-card">
+            <div className="summary-icon">💰</div>
+            <div className="summary-content">
+              <h3>Inventory Value</h3>
+              <div className="summary-value">{formatCedis(inventoryValue.totalValue)}</div>
+              <small>Cost price of stock</small>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="summary-card">
           <div className="summary-icon">📈</div>
@@ -156,14 +158,16 @@ const StockOverview = () => {
           </div>
         </div>
 
-        <div className="summary-card">
-          <div className="summary-icon">💵</div>
-          <div className="summary-content">
-            <h3>Potential Profit</h3>
-            <div className="summary-value profit">{formatCedis(inventoryValue.potentialProfit)}</div>
-            <small>Gross profit margin</small>
+        {isCEO && (
+          <div className="summary-card">
+            <div className="summary-icon">💵</div>
+            <div className="summary-content">
+              <h3>Potential Profit</h3>
+              <div className="summary-value profit">{formatCedis(inventoryValue.potentialProfit)}</div>
+              <small>Gross profit margin</small>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="summary-card">
           <div className="summary-icon">⚠️</div>
@@ -175,42 +179,51 @@ const StockOverview = () => {
         </div>
       </div>
 
-      {/* Stock Filters */}
       <div className="stock-filters">
         <button
           className={`stock-filter-btn ${filter === 'all' ? 'active' : ''}`}
-          onClick={() => setFilter('all')}
+          onClick={() => {
+            setFilter('all');
+            setCurrentPage(1);
+          }}
         >
           All Products ({products.length})
         </button>
         <button
           className={`stock-filter-btn ${filter === 'good' ? 'active' : ''}`}
-          onClick={() => setFilter('good')}
+          onClick={() => {
+            setFilter('good');
+            setCurrentPage(1);
+          }}
         >
           🟢 In Stock
         </button>
         <button
           className={`stock-filter-btn ${filter === 'low' ? 'active' : ''}`}
-          onClick={() => setFilter('low')}
+          onClick={() => {
+            setFilter('low');
+            setCurrentPage(1);
+          }}
         >
           🟡 Low Stock ({lowStockCount})
         </button>
         <button
           className={`stock-filter-btn ${filter === 'out' ? 'active' : ''}`}
-          onClick={() => setFilter('out')}
+          onClick={() => {
+            setFilter('out');
+            setCurrentPage(1);
+          }}
         >
           🔴 Out of Stock ({outOfStockCount})
         </button>
       </div>
 
-      {/* ✅ Showing results info */}
       {filteredProducts.length > 0 && (
         <div className="results-info">
           Showing {indexOfFirstItem + 1} to {Math.min(indexOfLastItem, filteredProducts.length)} of {filteredProducts.length} products
         </div>
       )}
 
-      {/* Stock Table */}
       <div className="table-container">
         <table className="data-table">
           <thead>
@@ -220,7 +233,7 @@ const StockOverview = () => {
               <th>Current Stock</th>
               <th>Threshold</th>
               <th>Status</th>
-              <th>Cost Value</th>
+              {isCEO && <th>Cost Value</th>}
               <th>Selling Value</th>
               <th>Action</th>
             </tr>
@@ -240,8 +253,12 @@ const StockOverview = () => {
                       {getStockStatusText(product)}
                     </span>
                   </td>
-                  <td>{formatCedis(product.costPrice * product.quantityInStock)}</td>
-                  <td className="revenue">{formatCedis(product.sellingPrice * product.quantityInStock)}</td>
+                  {isCEO && (
+                    <td>{formatCedis(fromCents(toCents(product.costPrice || 0) * product.quantityInStock))}</td>
+                  )}
+                  <td className="revenue">
+                    {formatCedis(fromCents(toCents(product.sellingPrice || 0) * product.quantityInStock))}
+                  </td>
                   <td>
                     <button
                       className="btn-edit-stock"
@@ -254,14 +271,13 @@ const StockOverview = () => {
               ))
             ) : (
               <tr>
-                <td colSpan="8" className="no-data">No products found</td>
+                <td colSpan={isCEO ? '8' : '7'} className="no-data">No products found</td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
 
-      {/* ✅ Pagination Controls */}
       {filteredProducts.length > itemsPerPage && (
         <div className="pagination">
           <button

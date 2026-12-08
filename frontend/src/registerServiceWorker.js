@@ -1,30 +1,27 @@
-// Register Service Worker for PWA functionality
+// Register Service Worker for installable PWA functionality (online-first)
 export function registerServiceWorker() {
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
     window.addEventListener('load', () => {
       navigator.serviceWorker
         .register('/sw.js')
-        .then(registration => {
+        .then((registration) => {
           console.log('✅ Service Worker registered:', registration.scope);
 
-          // Check for updates periodically (every 5 minutes)
           setInterval(() => {
             registration.update();
-          }, 5 * 60 * 1000); // 5 minutes instead of 1 minute
+          }, 5 * 60 * 1000);
 
-          // Handle updates - NO AUTO PROMPT
           registration.addEventListener('updatefound', () => {
             const newWorker = registration.installing;
-            
+            if (!newWorker) return;
+
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                // New service worker available
-                console.log('🔄 New version available');
-                
-                // Store that update is available (don't prompt immediately)
                 sessionStorage.setItem('sw-update-available', 'true');
-                
-                // Optional: Show a subtle notification instead of blocking popup
+
+                const existingBanner = document.getElementById('sw-update-banner');
+                if (existingBanner) existingBanner.remove();
+
                 const updateBanner = document.createElement('div');
                 updateBanner.id = 'sw-update-banner';
                 updateBanner.innerHTML = `
@@ -45,7 +42,7 @@ export function registerServiceWorker() {
                     gap: 15px;
                   ">
                     <span>🔄 New version available</span>
-                    <button onclick="window.location.reload()" style="
+                    <button id="sw-reload-btn" style="
                       background: white;
                       color: #007bff;
                       border: none;
@@ -54,7 +51,7 @@ export function registerServiceWorker() {
                       cursor: pointer;
                       font-weight: 600;
                     ">Update</button>
-                    <button onclick="this.parentElement.remove()" style="
+                    <button id="sw-dismiss-btn" style="
                       background: transparent;
                       color: white;
                       border: 1px solid white;
@@ -64,85 +61,28 @@ export function registerServiceWorker() {
                     ">Later</button>
                   </div>
                 `;
-                
-                // Remove existing banner if any
-                const existingBanner = document.getElementById('sw-update-banner');
-                if (existingBanner) {
-                  existingBanner.remove();
-                }
-                
                 document.body.appendChild(updateBanner);
+                document.getElementById('sw-reload-btn')?.addEventListener('click', () => {
+                  window.location.reload();
+                });
+                document.getElementById('sw-dismiss-btn')?.addEventListener('click', () => {
+                  updateBanner.remove();
+                });
               }
             });
           });
         })
-        .catch(error => {
+        .catch((error) => {
           console.error('❌ Service Worker registration failed:', error);
         });
-
-      // NO controller change listener to prevent auto-reload loop
     });
-  } else {
-    console.warn('⚠️ Service Workers not supported in this browser');
   }
 }
 
-// Unregister service worker (for development/testing)
 export function unregisterServiceWorker() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.ready
-      .then(registration => {
-        registration.unregister();
-        console.log('✅ Service Worker unregistered');
-      })
-      .catch(error => {
-        console.error('❌ Service Worker unregistration failed:', error);
-      });
+      .then((registration) => registration.unregister())
+      .catch((error) => console.error('❌ Service Worker unregistration failed:', error));
   }
-}
-
-// Request notification permission
-export async function requestNotificationPermission() {
-  if ('Notification' in window && 'serviceWorker' in navigator) {
-    const permission = await Notification.requestPermission();
-    
-    if (permission === 'granted') {
-      console.log('✅ Notification permission granted');
-      return true;
-    } else {
-      console.warn('⚠️ Notification permission denied');
-      return false;
-    }
-  }
-  return false;
-}
-
-// Show notification (for low stock alerts, etc.)
-export async function showNotification(title, options = {}) {
-  if ('serviceWorker' in navigator && Notification.permission === 'granted') {
-    const registration = await navigator.serviceWorker.ready;
-    
-    await registration.showNotification(title, {
-      icon: '/icons/icon-192x192.png',
-      badge: '/icons/icon-72x72.png',
-      vibrate: [200, 100, 200],
-      ...options
-    });
-  }
-}
-
-// Register background sync
-export async function registerBackgroundSync(tag) {
-  if ('serviceWorker' in navigator && 'sync' in navigator.serviceWorker) {
-    try {
-      const registration = await navigator.serviceWorker.ready;
-      await registration.sync.register(tag);
-      console.log('✅ Background sync registered:', tag);
-      return true;
-    } catch (error) {
-      console.error('❌ Background sync registration failed:', error);
-      return false;
-    }
-  }
-  return false;
 }

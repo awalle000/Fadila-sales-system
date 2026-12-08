@@ -25,7 +25,6 @@ const saleSchema = new mongoose.Schema({
     required: true,
     min: [0, 'Total amount cannot be negative']
   },
-  // ✅ NEW: Discount fields
   discount: {
     type: Number,
     default: 0,
@@ -58,6 +57,23 @@ const saleSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
+  paymentType: {
+    type: String,
+    enum: ['cash', 'credit'],
+    default: 'cash'
+  },
+  checkoutBatchId: {
+    type: String,
+    index: true
+  },
+  idempotencyKey: {
+    type: String
+  },
+  invoice: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Invoice',
+    default: null
+  },
   notes: {
     type: String,
     trim: true
@@ -66,10 +82,14 @@ const saleSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// Index for faster queries
+// Indexes for faster queries
 saleSchema.index({ saleDate: -1 });
 saleSchema.index({ soldBy: 1 });
 saleSchema.index({ product: 1 });
+saleSchema.index(
+  { idempotencyKey: 1, product: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 
 const Sale = mongoose.model('Sale', saleSchema);
 

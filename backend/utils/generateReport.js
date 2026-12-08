@@ -1,46 +1,80 @@
-import { formatCedis } from './calculateProfit.js';
+import { formatCedis, fromCents, toCents } from './calculateProfit.js';
 
-// Generate daily sales report
+const getNetSaleAmount = (sale) =>
+  sale.finalAmount !== undefined && sale.finalAmount !== null
+    ? sale.finalAmount
+    : sale.totalAmount;
+
+// Generate daily sales report (discount-aware using finalAmount)
 export const generateDailyReport = (sales) => {
   const totalSales = sales.length;
-  const totalRevenue = sales.reduce((sum, sale) => sum + parseFloat(sale.totalAmount), 0);
-  const totalProfit = sales.reduce((sum, sale) => sum + parseFloat(sale.profit), 0);
-  const totalCost = sales.reduce((sum, sale) => sum + (parseFloat(sale.costPrice) * sale.quantitySold), 0);
-  const totalItemsSold = sales.reduce((sum, sale) => sum + sale.quantitySold, 0);
+  let revenueCents = 0;
+  let grossRevenueCents = 0;
+  let discountCents = 0;
+  let profitCents = 0;
+  let costCents = 0;
+  let totalItemsSold = 0;
 
-  // Group by product
   const productBreakdown = {};
-  sales.forEach(sale => {
-    const productId = sale.product.toString();
+
+  sales.forEach((sale) => {
+    const netAmountCents = toCents(getNetSaleAmount(sale));
+    const grossCents = toCents(sale.totalAmount ?? netAmountCents);
+    const saleDiscountCents = toCents(sale.discount || 0);
+    const saleCostCents = toCents(sale.costPrice) * Number(sale.quantitySold || 0);
+    const saleProfitCents =
+      sale.profit !== undefined && sale.profit !== null
+        ? toCents(sale.profit)
+        : netAmountCents - saleCostCents;
+
+    revenueCents += netAmountCents;
+    grossRevenueCents += grossCents;
+    discountCents += saleDiscountCents;
+    costCents += saleCostCents;
+    profitCents += saleProfitCents;
+    totalItemsSold += Number(sale.quantitySold || 0);
+
+    const productId = sale.product ? sale.product.toString() : sale.productName;
     if (!productBreakdown[productId]) {
       productBreakdown[productId] = {
         productName: sale.productName,
         quantitySold: 0,
-        revenue: 0,
-        profit: 0
+        revenueCents: 0,
+        profitCents: 0
       };
     }
-    productBreakdown[productId].quantitySold += sale.quantitySold;
-    productBreakdown[productId].revenue += parseFloat(sale.totalAmount);
-    productBreakdown[productId].profit += parseFloat(sale.profit);
+    productBreakdown[productId].quantitySold += Number(sale.quantitySold || 0);
+    productBreakdown[productId].revenueCents += netAmountCents;
+    productBreakdown[productId].profitCents += saleProfitCents;
   });
+
+  const totalRevenue = fromCents(revenueCents);
+  const grossRevenue = fromCents(grossRevenueCents);
+  const totalDiscount = fromCents(discountCents);
+  const totalCost = fromCents(costCents);
+  const totalProfit = fromCents(profitCents);
 
   return {
     summary: {
       totalTransactions: totalSales,
       totalItemsSold,
+      grossRevenue: formatCedis(grossRevenue),
+      totalDiscount: formatCedis(totalDiscount),
       totalRevenue: formatCedis(totalRevenue),
       totalCost: formatCedis(totalCost),
       totalProfit: formatCedis(totalProfit),
       profitMargin: totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100).toFixed(2) + '%' : '0%',
       isProfitable: totalProfit > 0
     },
-    productBreakdown: Object.values(productBreakdown).map(p => ({
-      ...p,
-      revenue: formatCedis(p.revenue),
-      profit: formatCedis(p.profit)
+    productBreakdown: Object.values(productBreakdown).map((p) => ({
+      productName: p.productName,
+      quantitySold: p.quantitySold,
+      revenue: formatCedis(fromCents(p.revenueCents)),
+      profit: formatCedis(fromCents(p.profitCents))
     })),
     rawData: {
+      grossRevenue,
+      totalDiscount,
       totalRevenue,
       totalCost,
       totalProfit
@@ -48,54 +82,83 @@ export const generateDailyReport = (sales) => {
   };
 };
 
-// Generate monthly sales report
+// Generate monthly sales report (discount-aware using finalAmount)
 export const generateMonthlyReport = (sales) => {
   const dailyReport = generateDailyReport(sales);
 
-  // Group by date
   const dailyBreakdown = {};
-  sales.forEach(sale => {
+  sales.forEach((sale) => {
     const date = new Date(sale.saleDate).toISOString().split('T')[0];
+    const netAmountCents = toCents(getNetSaleAmount(sale));
+    const saleCostCents = toCents(sale.costPrice) * Number(sale.quantitySold || 0);
+    const saleProfitCents =
+      sale.profit !== undefined && sale.profit !== null
+        ? toCents(sale.profit)
+        : netAmountCents - saleCostCents;
+
     if (!dailyBreakdown[date]) {
       dailyBreakdown[date] = {
         date,
         transactions: 0,
-        revenue: 0,
-        profit: 0
+        revenueCents: 0,
+        profitCents: 0
       };
     }
     dailyBreakdown[date].transactions += 1;
-    dailyBreakdown[date].revenue += parseFloat(sale.totalAmount);
-    dailyBreakdown[date].profit += parseFloat(sale.profit);
+    dailyBreakdown[date].revenueCents += netAmountCents;
+    dailyBreakdown[date].profitCents += saleProfitCents;
   });
 
   return {
     ...dailyReport,
-    dailyBreakdown: Object.values(dailyBreakdown).map(d => ({
-      ...d,
-      revenue: formatCedis(d.revenue),
-      profit: formatCedis(d.profit)
+    dailyBreakdown: Object.values(dailyBreakdown).map((d) => ({
+      date: d.date,
+      transactions: d.transactions,
+      revenue: formatCedis(fromCents(d.revenueCents)),
+      profit: formatCedis(fromCents(d.profitCents))
     }))
   };
 };
 
-// Generate profit/loss statement
+// Generate profit/loss statement (discount-aware using finalAmount)
 export const generateProfitLossStatement = (sales, expenses = 0) => {
-  const totalRevenue = sales.reduce((sum, sale) => sum + parseFloat(sale.totalAmount), 0);
-  const totalCost = sales.reduce((sum, sale) => sum + (parseFloat(sale.costPrice) * sale.quantitySold), 0);
-  const grossProfit = totalRevenue - totalCost;
-  const netProfit = grossProfit - expenses;
+  let revenueCents = 0;
+  let grossRevenueCents = 0;
+  let discountCents = 0;
+  let costCents = 0;
+
+  sales.forEach((sale) => {
+    revenueCents += toCents(getNetSaleAmount(sale));
+    grossRevenueCents += toCents(sale.totalAmount ?? getNetSaleAmount(sale));
+    discountCents += toCents(sale.discount || 0);
+    costCents += toCents(sale.costPrice) * Number(sale.quantitySold || 0);
+  });
+
+  const expensesCents = toCents(expenses);
+  const grossProfitCents = revenueCents - costCents;
+  const netProfitCents = grossProfitCents - expensesCents;
+
+  const totalRevenue = fromCents(revenueCents);
+  const grossRevenue = fromCents(grossRevenueCents);
+  const totalDiscount = fromCents(discountCents);
+  const totalCost = fromCents(costCents);
+  const operatingExpenses = fromCents(expensesCents);
+  const totalCosts = fromCents(costCents + expensesCents);
+  const grossProfit = fromCents(grossProfitCents);
+  const netProfit = fromCents(netProfitCents);
 
   return {
     revenue: {
+      grossSales: formatCedis(grossRevenue),
+      totalDiscounts: formatCedis(totalDiscount),
       totalSales: formatCedis(totalRevenue),
       rawValue: totalRevenue
     },
     costs: {
       costOfGoodsSold: formatCedis(totalCost),
-      operatingExpenses: formatCedis(expenses),
-      totalCosts: formatCedis(totalCost + expenses),
-      rawValue: totalCost + expenses
+      operatingExpenses: formatCedis(operatingExpenses),
+      totalCosts: formatCedis(totalCosts),
+      rawValue: totalCosts
     },
     profit: {
       grossProfit: formatCedis(grossProfit),

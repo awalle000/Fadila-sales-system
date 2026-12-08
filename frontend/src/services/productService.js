@@ -1,4 +1,4 @@
-import api from './api';
+import api from './api.js';
 
 /* --------------------------------------------------
    🔐 SIMPLE IN-MEMORY CACHE
@@ -14,6 +14,12 @@ const CACHE_TTL = 15000; // 15 seconds
 
 const isCacheValid = (entry) =>
   entry.data && Date.now() - entry.time < CACHE_TTL;
+
+export const clearProductCaches = () => {
+  cache.products.data = null;
+  cache.lowStock.data = null;
+  cache.categories.data = null;
+};
 
 /* --------------------------------------------------
    PRODUCTS
@@ -41,31 +47,19 @@ export const getProduct = async (productId) => {
 
 export const createProduct = async (productData) => {
   const response = await api.post('/products', productData);
-
-  // 🔄 Invalidate caches
-  cache.products.data = null;
-  cache.lowStock.data = null;
-
+  clearProductCaches();
   return response.data;
 };
 
 export const updateProduct = async (productId, productData) => {
   const response = await api.put(`/products/${productId}`, productData);
-
-  // 🔄 Invalidate caches
-  cache.products.data = null;
-  cache.lowStock.data = null;
-
+  clearProductCaches();
   return response.data;
 };
 
 export const deleteProduct = async (productId) => {
   const response = await api.delete(`/products/${productId}`);
-
-  // 🔄 Invalidate caches
-  cache.products.data = null;
-  cache.lowStock.data = null;
-
+  clearProductCaches();
   return response.data;
 };
 
@@ -74,11 +68,7 @@ export const adjustStock = async (productId, quantityChange, reason) => {
     quantityChange,
     reason
   });
-
-  // 🔄 Invalidate caches
-  cache.products.data = null;
-  cache.lowStock.data = null;
-
+  clearProductCaches();
   return response.data;
 };
 

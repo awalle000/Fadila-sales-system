@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../../../context/AuthContext';
+import { useAuth } from '../../../hooks/useAuth';
 import { getAllProducts, deleteProduct, getProductCategories } from '../../../services/productService';
 import Button from '../../../components/common/Button/Button';
 import Loader from '../../../components/common/Loader/Loader';
@@ -10,29 +10,18 @@ import './ProductList.css';
 const ProductList = () => {
   const { user } = useAuth();
   const [products, setProducts] = useState([]);
-  const [filteredProducts, setFilteredProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(true);
-  
-  // ✅ Pagination state
+
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage] = useState(12); // Show 12 products per page
-  
+  const [itemsPerPage] = useState(12);
+
   const navigate = useNavigate();
   const isCEO = user?.role === 'ceo';
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  useEffect(() => {
-    filterProducts();
-    setCurrentPage(1); // Reset to first page when filters change
-  }, [products, selectedCategory, searchTerm]);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [productsData, categoriesData] = await Promise.all([
@@ -47,25 +36,42 @@ const ProductList = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const filterProducts = () => {
+  useEffect(() => {
+    let active = true;
+    Promise.all([getAllProducts(), getProductCategories()])
+      .then(([productsData, categoriesData]) => {
+        if (active) {
+          setProducts(productsData);
+          setCategories(categoriesData);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          toast.error('Failed to load products');
+          console.error('Products error:', error);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const filteredProducts = useMemo(() => {
     let filtered = [...products];
-
-    // Filter by category
     if (selectedCategory !== 'all') {
-      filtered = filtered.filter(p => p.category === selectedCategory);
+      filtered = filtered.filter((p) => p.category === selectedCategory);
     }
-
-    // Filter by search term
     if (searchTerm) {
-      filtered = filtered.filter(p =>
-        p.name.toLowerCase().includes(searchTerm.toLowerCase())
-      );
+      const q = searchTerm.toLowerCase();
+      filtered = filtered.filter((p) => p.name.toLowerCase().includes(q));
     }
-
-    setFilteredProducts(filtered);
-  };
+    return filtered;
+  }, [products, selectedCategory, searchTerm]);
 
   const handleDelete = async (productId, productName) => {
     if (!window.confirm(`Are you sure you want to delete "${productName}"?`)) {
@@ -81,13 +87,11 @@ const ProductList = () => {
     }
   };
 
-  // ✅ Pagination calculations
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
   const currentProducts = filteredProducts.slice(indexOfFirstItem, indexOfLastItem);
   const totalPages = Math.ceil(filteredProducts.length / itemsPerPage);
 
-  // ✅ Pagination handlers
   const handlePageChange = (pageNumber) => {
     setCurrentPage(pageNumber);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -105,7 +109,6 @@ const ProductList = () => {
     }
   };
 
-  // ✅ Generate page numbers to display
   const getPageNumbers = () => {
     const pages = [];
     const maxPagesToShow = 5;
@@ -114,22 +117,20 @@ const ProductList = () => {
       for (let i = 1; i <= totalPages; i++) {
         pages.push(i);
       }
+    } else if (currentPage <= 3) {
+      for (let i = 1; i <= 4; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
+    } else if (currentPage >= totalPages - 2) {
+      pages.push(1);
+      pages.push('...');
+      for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
     } else {
-      if (currentPage <= 3) {
-        for (let i = 1; i <= 4; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      } else if (currentPage >= totalPages - 2) {
-        pages.push(1);
-        pages.push('...');
-        for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
-      } else {
-        pages.push(1);
-        pages.push('...');
-        for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      }
+      pages.push(1);
+      pages.push('...');
+      for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
     }
 
     return pages;
@@ -151,14 +152,16 @@ const ProductList = () => {
         </Button>
       </div>
 
-      {/* Filters */}
       <div className="filters-section">
         <div className="search-box">
           <input
             type="text"
             placeholder="🔍 Search products..."
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setCurrentPage(1);
+            }}
             className="search-input"
           />
         </div>
@@ -166,15 +169,21 @@ const ProductList = () => {
         <div className="category-filters">
           <button
             className={`category-btn ${selectedCategory === 'all' ? 'active' : ''}`}
-            onClick={() => setSelectedCategory('all')}
+            onClick={() => {
+              setSelectedCategory('all');
+              setCurrentPage(1);
+            }}
           >
             All Products
           </button>
-          {categories.map(category => (
+          {categories.map((category) => (
             <button
               key={category}
               className={`category-btn ${selectedCategory === category ? 'active' : ''}`}
-              onClick={() => setSelectedCategory(category)}
+              onClick={() => {
+                setSelectedCategory(category);
+                setCurrentPage(1);
+              }}
             >
               {category}
             </button>
@@ -182,17 +191,15 @@ const ProductList = () => {
         </div>
       </div>
 
-      {/* ✅ Showing results info */}
       {filteredProducts.length > 0 && (
         <div className="results-info">
           Showing {indexOfFirstItem + 1} to {Math.min(indexOfLastItem, filteredProducts.length)} of {filteredProducts.length} products
         </div>
       )}
 
-      {/* Products Grid */}
       <div className="products-grid">
         {currentProducts.length > 0 ? (
-          currentProducts.map(product => (
+          currentProducts.map((product) => (
             <div key={product._id} className="product-card">
               <div className="product-header">
                 <h3 className="product-name">{product.name}</h3>
@@ -201,10 +208,12 @@ const ProductList = () => {
 
               <div className="product-body">
                 <div className="product-price">
-                  <div className="price-item">
-                    <span className="price-label">Cost:</span>
-                    <span className="price-value cost">GH₵ {product.costPrice?.toFixed(2)}</span>
-                  </div>
+                  {isCEO && product.costPrice !== undefined && (
+                    <div className="price-item">
+                      <span className="price-label">Cost:</span>
+                      <span className="price-value cost">GH₵ {product.costPrice?.toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="price-item">
                     <span className="price-label">Selling:</span>
                     <span className="price-value selling">GH₵ {product.sellingPrice?.toFixed(2)}</span>
@@ -259,7 +268,6 @@ const ProductList = () => {
         )}
       </div>
 
-      {/* ✅ Pagination Controls */}
       {filteredProducts.length > itemsPerPage && (
         <div className="pagination">
           <button

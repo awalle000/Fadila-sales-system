@@ -50,7 +50,9 @@ userSchema.pre('save', async function() {
     return;
   }
   
-  const salt = await bcrypt.genSalt(10);
+  const parsedRounds = parseInt(process.env.BCRYPT_ROUNDS, 10);
+  const rounds = Number.isInteger(parsedRounds) ? Math.min(Math.max(parsedRounds, 10), 12) : 10;
+  const salt = await bcrypt.genSalt(rounds);
   this.password = await bcrypt.hash(this.password, salt);
 });
 

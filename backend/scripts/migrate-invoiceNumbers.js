@@ -56,10 +56,7 @@ async function run() {
     }
 
     console.log('Connecting to MongoDB...');
-    await mongoose.connect(uri, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true
-    });
+    await mongoose.connect(uri);
     console.log('Connected to MongoDB.');
 
     const query = {

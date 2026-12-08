@@ -1,69 +1,85 @@
-import api from './api';
-
-/* --------------------------------------------------
-   🔐 SIMPLE IN-MEMORY CACHE
--------------------------------------------------- */
-
-const cache = {
-  invoices: { data: null, time: 0 }
-};
+import api from './api.js';
 
 const CACHE_TTL = 15000; // 15 seconds
 
-const isCacheValid = (entry) =>
-  entry.data && Date.now() - entry.time < CACHE_TTL;
+export const createInvoiceCache = () => {
+  const entries = new Map();
 
-/* --------------------------------------------------
-   INVOICES
--------------------------------------------------- */
+  const keyFor = (params = {}) => {
+    const sorted = Object.keys(params)
+      .sort()
+      .reduce((acc, k) => {
+        if (params[k] !== undefined && params[k] !== '') {
+          acc[k] = params[k];
+        }
+        return acc;
+      }, {});
+    return JSON.stringify(sorted);
+  };
+
+  return {
+    get(params = {}) {
+      const key = keyFor(params);
+      const entry = entries.get(key);
+      if (entry && Date.now() - entry.time < CACHE_TTL) {
+        return entry.data;
+      }
+      return null;
+    },
+    set(params = {}, data) {
+      entries.set(keyFor(params), { data, time: Date.now() });
+    },
+    clear() {
+      entries.clear();
+    }
+  };
+};
+
+const invoiceCache = createInvoiceCache();
 
 export const createInvoice = async (payload) => {
   const res = await api.post('/invoices', payload);
-
-  // 🔄 Invalidate cache
-  cache.invoices.data = null;
-
+  invoiceCache.clear();
   return res.data;
 };
 
-export const getInvoices = async (params = {}) => {
-  if (isCacheValid(cache.invoices)) {
-    return cache.invoices.data;
+export const getInvoices = async (params = {}, options = {}) => {
+  if (!options.bypassCache) {
+    const cached = invoiceCache.get(params);
+    if (cached) return cached;
   }
 
   const res = await api.get('/invoices', { params });
-  cache.invoices = { data: res.data || [], time: Date.now() };
-  return cache.invoices.data;
+  const data = res.data || [];
+  invoiceCache.set(params, data);
+  return data;
 };
+
+export const clearInvoicesCache = () => invoiceCache.clear();
 
 export const getInvoiceById = async (id) => {
   const res = await api.get(`/invoices/${id}`);
   return res.data;
 };
 
-export const recordInvoicePayment = async (id, amount, note = '') => {
-  const res = await api.post(`/invoices/${id}/payments`, { amount, note });
-
-  // 🔄 Invalidate cache
-  cache.invoices.data = null;
-
+export const recordInvoicePayment = async (id, amount, note = '', idempotencyKey) => {
+  const res = await api.post(`/invoices/${id}/payments`, {
+    amount,
+    note,
+    ...(idempotencyKey ? { idempotencyKey } : {})
+  });
+  invoiceCache.clear();
   return res.data;
 };
 
 export const updateInvoice = async (id, updates) => {
   const res = await api.put(`/invoices/${id}`, updates);
-
-  // 🔄 Invalidate cache
-  cache.invoices.data = null;
-
+  invoiceCache.clear();
   return res.data;
 };
 
 export const deleteInvoice = async (id) => {
   const res = await api.delete(`/invoices/${id}`);
-
-  // 🔄 Invalidate cache
-  cache.invoices.data = null;
-
+  invoiceCache.clear();
   return res.data;
 };
